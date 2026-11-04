@@ -1,12 +1,13 @@
-// Register Alias Table
+// Register Mapping Table (RMT)
+// Register Alias Table (RAT) とも呼ばれる論理→物理レジスタ対応表。
 // Architectural-to-physical register mapping, 2 read / 1 write
 
 import eei::*;
 
-module register_alias_table (
+module register_mapping_table (
     clk  : input clock,
     rst  : input reset,
-    flush: input logic,
+    flush: input logic, // TODO: トラップ時の復元は未実装。この入力は現在未使用。
 
     // 読み出し
     read1_addr: input  ArchReg, // rs1

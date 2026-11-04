@@ -53,7 +53,7 @@ module physical_register_file (
     #[allow(missing_reset_statement)]
     always_ff {
         if_reset {
-            // RISC-V 仕様で全アーキテクチャレジスタの初期値は 0
+            // この実装ではreset時に全物理レジスタを0初期化する
             for i in 0..PREG_COUNT {
                 mem[i] = 0;
             }

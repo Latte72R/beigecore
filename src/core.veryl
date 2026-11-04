@@ -9,7 +9,7 @@ module core (
     led     : output  UIntX               ,
     aclint  : modport aclint_if::slave    ,
 ) {
-    // (EX, MEM) -> WB の Reorder Buffer
+    // Dispatch時に確保し、実行完了後にプログラム順でCommitするReorder Buffer
     var rob_allocate_valid: logic         ;
     var rob_allocate_ready: logic         ;
     var rob_allocate_done : logic         ;
@@ -72,7 +72,7 @@ module core (
         }
     }
 
-    ///////////////////////////////// ID Stage /////////////////////////////////
+    ///////////////////////////////// Decode / Rename / Dispatch /////////////////////////////////
 
     let ids_inst_bits = i_membus.rdata;
 
@@ -140,39 +140,39 @@ module core (
     let ids_writes_rd : logic   = ids_ctrl.rwb_en && ids_rd_areg != 0;
     let ids_preg_ready: logic   = !ids_writes_rd || flist_rvalid;
 
-    var rat_read1_data : PhysReg;
-    var rat_read2_data : PhysReg;
-    var rat_read1_addr : ArchReg;
-    var rat_read2_addr : ArchReg;
-    var rat_write_old  : PhysReg;
-    var rat_write_valid: logic  ;
-    var rat_write_addr : ArchReg;
-    var rat_write_data : PhysReg;
+    var rmt_read1_data : PhysReg;
+    var rmt_read2_data : PhysReg;
+    var rmt_read1_addr : ArchReg;
+    var rmt_read2_addr : ArchReg;
+    var rmt_write_old  : PhysReg;
+    var rmt_write_valid: logic  ;
+    var rmt_write_addr : ArchReg;
+    var rmt_write_data : PhysReg;
 
-    var rat_flush: logic;
+    var rmt_flush: logic;
 
     let ids_new_preg: PhysReg = flist_rdata;
-    let ids_old_preg: PhysReg = rat_write_old;
+    let ids_old_preg: PhysReg = rmt_write_old;
 
     let rename_fire: logic = ids_fire && ids_writes_rd;
 
     always_comb {
         flist_rready = rename_fire;
 
-        rat_read1_addr = ids_rs1_areg;
-        rat_read2_addr = ids_rs2_areg;
+        rmt_read1_addr = ids_rs1_areg;
+        rmt_read2_addr = ids_rs2_areg;
 
-        // RAT writeはrollback優先
-        rat_write_valid = rob_rollback_restores_rd || rename_fire;
+        // RMT writeはrollback優先
+        rmt_write_valid = rob_rollback_restores_rd || rename_fire;
         if rob_rollback_restores_rd {
-            rat_write_addr = rob_rollback_data.rd_areg;
-            rat_write_data = rob_rollback_data.old_preg;
+            rmt_write_addr = rob_rollback_data.rd_areg;
+            rmt_write_data = rob_rollback_data.old_preg;
         } else {
-            rat_write_addr = ids_rd_areg;
-            rat_write_data = ids_new_preg;
+            rmt_write_addr = ids_rd_areg;
+            rmt_write_data = ids_new_preg;
         }
 
-        rat_flush = backend_redirect;
+        rmt_flush = backend_redirect;
     }
 
     var csru_priv_mode: PrivMode;
@@ -371,8 +371,8 @@ module core (
         dispatch_data.ctrl        = ids_ctrl;
         dispatch_data.imm         = ids_imm;
         dispatch_data.expt        = ids_expt;
-        dispatch_data.rs1_preg    = rat_read1_data;
-        dispatch_data.rs2_preg    = rat_read2_data;
+        dispatch_data.rs1_preg    = rmt_read1_data;
+        dispatch_data.rs2_preg    = rmt_read2_data;
         dispatch_data.rd_preg     = ids_new_preg;
         dispatch_data.old_preg    = ids_old_preg;
         dispatch_data.rob_tag     = rob_allocate_tag;
@@ -716,14 +716,15 @@ module core (
     let load_has_older_store: logic = storeu_oldest_valid && (storeu_oldest_data.rob_tag - rob_head_tag)
         <: (loadu_rdata.rob_tag - rob_head_tag);
 
-    // issue_queueのrvalidは内部のでソースレジスタがreadyなentryだけを選んでいる
+    // Select: issue_queueのrvalidはソースレジスタがreadyなentryを示す
+    // Issue: grantが成立すると演算器へ投入し、Issue Queueから取り除く
     let load_candidate : logic = loadu_rvalid && !load_has_older_store;
     let store_candidate: logic = storeu_rvalid && storeu_at_head;
 
     always_comb {
         // Storeはprecise state維持のためROB先頭のみ
         storeu_grant = !memu_active && store_candidate;
-        // older Storeが存在しないLoadはROB先頭より前でも実行可能
+        // プログラム順で古いStoreがないLoadは、ROB先頭になる前でも実行可能
         loadu_grant = !memu_active && !storeu_grant && load_candidate;
         // MDUがidleなら実行開始・継続
         mdu_grant = mdu_rvalid && mdu_ready && !mdu_busy;
@@ -758,7 +759,7 @@ module core (
     }
 
     always_comb {
-        // MEM -> WB
+        // Issue Queueのdequeueと、実行完了時のPRF Writeback (Commitとは別)
         alu_rready    = alu_grant;
         mdu_rready    = mdu_grant;
         loadu_rready  = loadu_grant;
@@ -814,21 +815,24 @@ module core (
         }
     }
 
-    ///////////////////////////////// WB Stage /////////////////////////////////
+    ///////////////////////////////// Commit /////////////////////////////////
+
+    // すべての命令を対象としたCommit handshake
+    let rob_commit_fire: logic = rob_commit_valid && rob_commit_ready;
 
     always_ff {
         if_reset {
             minstret = 0;
         } else {
-            if rob_commit_valid && rob_commit_ready && !rob_commit_data.raise_trap {
+            if rob_commit_fire && !rob_commit_data.raise_trap {
                 minstret += 1;
             }
         }
     }
 
-    // ROB先頭命令が実際にコミットされた
-    let rob_commit_fire: logic = rob_commit_valid && rob_commit_ready && rob_commit_data.ctrl.rwb_en
-        && rob_commit_data.rd_areg != 0 && !rob_commit_data.raise_trap;
+    // rdを書き換えた命令のCommitで、上書き前の物理レジスタを解放する
+    let rob_commit_releases_preg: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.rd_areg != 0
+        && !rob_commit_data.raise_trap;
 
     // serial_pending := 制御結果がまだ確定していない命令が存在する
     always_ff {
@@ -856,11 +860,11 @@ module core (
     }
 
     always_comb {
-        // WB -> END
+        // ROB先頭の完成済み命令をプログラム順にCommitする
         rob_commit_ready = !rob_rollback_busy && !rob_rollback_start;
 
         // Free Listはrollback優先
-        flist_wvalid = rob_rollback_restores_rd || rob_commit_fire;
+        flist_wvalid = rob_rollback_restores_rd || rob_commit_releases_preg;
         if rob_rollback_restores_rd {
             flist_wdata = rob_rollback_data.rd_preg;
         } else {
@@ -926,7 +930,7 @@ module core (
                     );
                 }
                 // Register writeの有無にかかわらず、すべてのROB commitを記録する
-                if rob_commit_valid && rob_commit_ready {
+                if rob_commit_fire {
                     $display(
                         "K\t%0d\tW\t%0d\t%h\t%h",
                         trace_cycle,
@@ -1026,7 +1030,8 @@ module core (
         oldest_data : alu_oldest_data ,
     );
 
-    inst loadq: issue_queue (
+    // Load用Issue Queue。実行済みアクセスをCommitまで保持するLQではない。
+    inst load_issueq: issue_queue (
         clk                    ,
         rst                    ,
         flush: backend_redirect,
@@ -1058,7 +1063,8 @@ module core (
         oldest_data : loadu_oldest_data ,
     );
 
-    inst storeq: issue_queue (
+    // Store/AMO用Issue Queue。アドレス・データを保持するSQ/store bufferではない。
+    inst store_issueq: issue_queue (
         clk                    ,
         rst                    ,
         flush: backend_redirect,
@@ -1163,7 +1169,7 @@ module core (
     ) (
         clk  ,
         rst  ,
-        // トラップはROB先頭でのみ受理するため、ここで全破棄できる
+        // トラップはROB先頭で受理する。全破棄時のRMT/Free List復元は未実装。
         flush: backend_redirect,
 
         allocate_valid: rob_allocate_valid,
@@ -1210,18 +1216,18 @@ module core (
         wdata : flist_wdata ,
     );
 
-    inst rat: register_alias_table (
+    inst rmt: register_mapping_table (
         clk                         ,
         rst                         ,
-        flush      : rat_flush      ,
-        read1_addr : rat_read1_addr ,
-        read1_data : rat_read1_data ,
-        read2_addr : rat_read2_addr ,
-        read2_data : rat_read2_data ,
-        write_valid: rat_write_valid,
-        write_addr : rat_write_addr ,
-        write_data : rat_write_data ,
-        write_old  : rat_write_old  ,
+        flush      : rmt_flush      ,
+        read1_addr : rmt_read1_addr ,
+        read1_data : rmt_read1_data ,
+        read2_addr : rmt_read2_addr ,
+        read2_data : rmt_read2_data ,
+        write_valid: rmt_write_valid,
+        write_addr : rmt_write_addr ,
+        write_data : rmt_write_data ,
+        write_old  : rmt_write_old  ,
     );
 
     inst prf: physical_register_file (

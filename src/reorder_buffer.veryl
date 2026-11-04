@@ -8,7 +8,7 @@ module reorder_buffer #(
     rst  : input reset,
     flush: input logic,
 
-    // EXから新しい命令を登録する (allocate)
+    // Rename/Dispatch時にプログラム順でentryを確保する (allocate)
     allocate_valid: input  logic           ,
     allocate_ready: output logic           ,
     allocate_done : input  logic           ,
@@ -32,7 +32,7 @@ module reorder_buffer #(
     complete3_valid: input logic       ,
     complete3_tag  : input logic<WIDTH>,
 
-    // 先頭の完成済み命令を読みだす (commit)
+    // 先頭の実行完了済み命令をプログラム順に確定する (Commit)
     commit_valid: output logic    ,
     commit_ready: input  logic    ,
     commit_data : output DATA_TYPE,

@@ -21,7 +21,7 @@ module issue_queue #(
     wrs1ready: input  logic   ,
     wrs2ready: input  logic   ,
 
-    // registered wakeup
+    // 実行完了時のPRF Writeback通知によるWakeUp (Select時の先行WakeUpは行わない)
     wakeup0_valid: input logic  ,
     wakeup0_preg : input PhysReg,
     wakeup1_valid: input logic  ,
@@ -152,7 +152,7 @@ module issue_queue #(
             }
         }
 
-        // (issueされた or oldな) entryを削除し後続entryを1つ前へ詰める
+        // Issueされたentryまたは分岐予測ミスで取り消す若いentryを削除する
         let issue_fire       : logic            = rvalid && rready;
         let squash_branch_age: logic<ROB_WIDTH> = squash_tag - squash_head;
         for i in 0..ENTRY_COUNT {
@@ -186,7 +186,7 @@ module issue_queue #(
     }
 
     // Queue state update.
-    // flush時はcountだけを0にすれば全entryが無効になる
+    // flush時はcountと各entryのvalidをクリアする
     always_ff {
         if_reset {
             count = 0;

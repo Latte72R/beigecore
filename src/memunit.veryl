@@ -126,7 +126,7 @@ module memunit (
                                 4      : 8'b11110000,
                                 default: 'x,
                             },
-                            2'b11  : 8'b11111111, // ← SW命令のとき、全体に書き込む
+                            2'b11  : 8'b11111111, // SD命令のとき、全8 byteに書き込む
                             default: 'x,
                         };
                         req_is_amo = ctrl.is_amo;

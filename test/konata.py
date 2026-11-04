@@ -81,7 +81,7 @@ def main():
             f"L\t{inst_id}\t0\t{pc:016x}: {bits:08x}",
         )
         # F covers the memory request through instruction extraction.  Once
-        # inserted into the issue FIFO, the instruction waits in D until X.
+        # inserted into the decode FIFO, the instruction waits in D until X.
         transition(inst_id, cycle, 1, "D")
         return inst_id
 
