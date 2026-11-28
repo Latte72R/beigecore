@@ -35,39 +35,39 @@ module inst_fetcher (
         rdata     : fetch_fifo_rdata ,
     );
 
-    struct decode_fifo_type {
+    struct inst_fifo_type {
         addr  : Addr ,
         bits  : Inst ,
         is_rvc: logic,
     }
 
-    var decode_fifo_flush : logic           ;
-    var decode_fifo_wvalid: logic           ;
-    var decode_fifo_wready: logic           ;
-    var decode_fifo_wdata : decode_fifo_type;
-    var decode_fifo_rdata : decode_fifo_type;
-    var decode_fifo_rready: logic           ;
-    var decode_fifo_rvalid: logic           ;
+    var inst_fifo_flush : logic           ;
+    var inst_fifo_wvalid: logic           ;
+    var inst_fifo_wready: logic           ;
+    var inst_fifo_wdata : inst_fifo_type;
+    var inst_fifo_rdata : inst_fifo_type;
+    var inst_fifo_rready: logic           ;
+    var inst_fifo_rvalid: logic           ;
 
-    inst decode_fifo: fifo #(
-        DATA_TYPE: decode_fifo_type,
+    inst inst_fifo: fifo #(
+        DATA_TYPE: inst_fifo_type,
         WIDTH    : 2               ,
     ) (
         clk                       ,
         rst                       ,
-        flush : decode_fifo_flush ,
-        wready: decode_fifo_wready,
-        wvalid: decode_fifo_wvalid,
-        wdata : decode_fifo_wdata ,
-        rready: decode_fifo_rready,
-        rvalid: decode_fifo_rvalid,
-        rdata : decode_fifo_rdata ,
+        flush : inst_fifo_flush ,
+        wready: inst_fifo_wready,
+        wvalid: inst_fifo_wvalid,
+        wdata : inst_fifo_wdata ,
+        rready: inst_fifo_rready,
+        rvalid: inst_fifo_rvalid,
+        rdata : inst_fifo_rdata ,
     );
 
-    let decode_enqueue_fire: logic = decode_fifo_wvalid
-        && decode_fifo_wready;
+    let inst_enqueue_fire: logic = inst_fifo_wvalid
+        && inst_fifo_wready;
 
-    /*--------- 命令の切り出し・Decode FIFOへの格納 (backendのIssueとは別) ----------*/
+    /*--------- 命令の切り出し・Instruction FIFOへの格納 (backendのIssueとは別) ----------*/
     var extract_pc_offset: logic<3>;
 
     var extract_is_rdata_saved: logic    ;
@@ -110,8 +110,8 @@ module inst_fetcher (
                         extract_saved_bits     = fetch_fifo_rdata.bits[63:48];
                     }
                 } else {
-                    if decode_fifo_wready {
-                        if decode_fifo_wvalid {
+                    if inst_fifo_wready {
+                        if inst_fifo_wvalid {
                             extract_pc_offset      += if extract_is_rdata_saved || !rvcc_is_rvc ? 4 : 2;
                             extract_is_rdata_saved =  0;
                         }
@@ -121,46 +121,46 @@ module inst_fetcher (
         }
     }
 
-    // fetch_fifo <-> decode_fifo
+    // fetch_fifo <-> inst_fifo
     always_comb {
         let raddr : Addr                     = fetch_fifo_rdata.addr;
         let rdata : logic<MEMBUS_DATA_WIDTH> = fetch_fifo_rdata.bits;
         let offset: logic<3>                 = extract_pc_offset;
 
         fetch_fifo_rready  = 0;
-        decode_fifo_wvalid = 0;
-        decode_fifo_wdata  = 0;
+        inst_fifo_wvalid = 0;
+        inst_fifo_wdata  = 0;
 
         if !core_if.is_redirect && fetch_fifo_rvalid {
             if offset == 6 {
                 // offsetが6な32ビット命令の場合、
                 // 命令は{rdata_next[15:0], rdata[63:48}になる
                 if extract_is_rdata_saved {
-                    decode_fifo_wvalid       = 1;
-                    decode_fifo_wdata.addr   = {extract_saved_addr[msb:3], offset};
-                    decode_fifo_wdata.bits   = {rdata[15:0], extract_saved_bits};
-                    decode_fifo_wdata.is_rvc = 0;
+                    inst_fifo_wvalid       = 1;
+                    inst_fifo_wdata.addr   = {extract_saved_addr[msb:3], offset};
+                    inst_fifo_wdata.bits   = {rdata[15:0], extract_saved_bits};
+                    inst_fifo_wdata.is_rvc = 0;
                 } else {
                     if rvcc_is_rvc {
-                        fetch_fifo_rready        = decode_fifo_wready;
-                        decode_fifo_wvalid       = 1;
-                        decode_fifo_wdata.addr   = {raddr[msb:3], offset};
-                        decode_fifo_wdata.is_rvc = 1;
-                        decode_fifo_wdata.bits   = rvcc_inst32;
+                        fetch_fifo_rready        = inst_fifo_wready;
+                        inst_fifo_wvalid       = 1;
+                        inst_fifo_wdata.addr   = {raddr[msb:3], offset};
+                        inst_fifo_wdata.is_rvc = 1;
+                        inst_fifo_wdata.bits   = rvcc_inst32;
                     } else {
                         // save inst[15:0]
                         fetch_fifo_rready = 1; // Read next 8 bytes
                     }
                 }
             } else {
-                fetch_fifo_rready        = decode_fifo_wready && !rvcc_is_rvc && offset == 4;
-                decode_fifo_wvalid       = 1;
-                decode_fifo_wdata.addr   = {raddr[msb:3], offset};
-                decode_fifo_wdata.is_rvc = rvcc_is_rvc;
+                fetch_fifo_rready        = inst_fifo_wready && !rvcc_is_rvc && offset == 4;
+                inst_fifo_wvalid       = 1;
+                inst_fifo_wdata.addr   = {raddr[msb:3], offset};
+                inst_fifo_wdata.is_rvc = rvcc_is_rvc;
                 if rvcc_is_rvc {
-                    decode_fifo_wdata.bits = rvcc_inst32;
+                    inst_fifo_wdata.bits = rvcc_inst32;
                 } else {
-                    decode_fifo_wdata.bits = case offset {
+                    inst_fifo_wdata.bits = case offset {
                         0      : rdata[31:0],
                         2      : rdata[47:16],
                         4      : rdata[63:32],
@@ -171,14 +171,14 @@ module inst_fetcher (
         }
     }
 
-    // decode_fifo <-> core
+    // inst_fifo <-> core
     always_comb {
-        decode_fifo_flush  = core_if.is_redirect;
-        decode_fifo_rready = core_if.rready;
-        core_if.rvalid     = decode_fifo_rvalid;
-        core_if.raddr      = decode_fifo_rdata.addr;
-        core_if.rdata      = decode_fifo_rdata.bits;
-        core_if.is_rvc     = decode_fifo_rdata.is_rvc;
+        inst_fifo_flush  = core_if.is_redirect;
+        inst_fifo_rready = core_if.rready;
+        core_if.rvalid     = inst_fifo_rvalid;
+        core_if.raddr      = inst_fifo_rdata.addr;
+        core_if.rdata      = inst_fifo_rdata.bits;
+        core_if.is_rvc     = inst_fifo_rdata.is_rvc;
 
     }
 
@@ -268,8 +268,8 @@ module inst_fetcher (
                 if fetch_fifo_wvalid {
                     $display("K\t%0d\tP\t%h\t%h", trace_cycle, fetch_fifo_wdata.addr, fetch_fifo_wdata.bits);
                 }
-                if decode_enqueue_fire {
-                    $display("K\t%0d\tF\t%h\t%h", trace_cycle, decode_fifo_wdata.addr, decode_fifo_wdata.bits);
+                if inst_enqueue_fire {
+                    $display("K\t%0d\tF\t%h\t%h", trace_cycle, inst_fifo_wdata.addr, inst_fifo_wdata.bits);
                 }
                 trace_cycle += 1;
             }

@@ -11,41 +11,41 @@ module issue_queue #(
 
     // branch mispredictによる若い命令の削除
     squash     : input logic ,
-    squash_head: input RobTag, // 現在のROB head tag
-    squash_tag : input RobTag, // mispredict branchのROB tag
+    squash_head_idx: input RobIndex, // 現在のROB head tag
+    squash_idx : input RobIndex, // mispredict branchのROB tag
 
     // dispatch
-    wvalid   : input  logic   ,
-    wready   : output logic   ,
-    wdata    : input  euq_type,
-    wrs1ready: input  logic   ,
-    wrs2ready: input  logic   ,
+    dispatch_valid   : input  logic   ,
+    dispatch_ready   : output logic   ,
+    dispatch_data    : input  RenamedInstruction,
+    dispatch_rs1_ready: input  logic   ,
+    dispatch_rs2_ready: input  logic   ,
 
     // 実行完了時のPRF Writeback通知によるWakeUp (Select時の先行WakeUpは行わない)
     wakeup0_valid: input logic  ,
-    wakeup0_preg : input PhysReg,
+    wakeup0_pdst : input PhysReg,
     wakeup1_valid: input logic  ,
-    wakeup1_preg : input PhysReg,
+    wakeup1_pdst : input PhysReg,
     wakeup2_valid: input logic  ,
-    wakeup2_preg : input PhysReg,
+    wakeup2_pdst : input PhysReg,
     wakeup3_valid: input logic  ,
-    wakeup3_preg : input PhysReg,
+    wakeup3_pdst : input PhysReg,
 
     // issue
-    rvalid: output logic   ,
-    rready: input  logic   ,
-    rdata : output euq_type,
+    issue_valid: output logic   ,
+    issue_ready: input  logic   ,
+    issue_data : output RenamedInstruction,
 
     // program order上で最も古いentry
-    // operandがreadyでなくてもmemory依存判定に使用する
+    // operandがentry_readyでなくてもmemory依存判定に使用する
     oldest_valid: output logic   ,
-    oldest_data : output euq_type,
+    oldest_data : output RenamedInstruction,
 ) {
     // entry[0]が最古，entry[count - 1]が最新
     // 任意entryをissueした後は後続entryを前へ詰める
-    struct issue_entry_type {
+    struct IssueQueueEntry {
         valid    : logic   ,
-        data     : euq_type,
+        data     : RenamedInstruction,
         rs1_ready: logic   ,
         rs2_ready: logic   ,
     }
@@ -53,77 +53,77 @@ module issue_queue #(
     type Index = logic<INDEX_WIDTH>    ;
     type Count = logic<INDEX_WIDTH + 1>;
 
-    var entries          : issue_entry_type [ENTRY_COUNT];
-    var entries_next     : issue_entry_type [ENTRY_COUNT];
+    var entries          : IssueQueueEntry [ENTRY_COUNT];
+    var entries_next     : IssueQueueEntry [ENTRY_COUNT];
     var count            : Count                         ;
     var count_next       : Count                         ;
     var remove           : logic            [ENTRY_COUNT];
-    var compacted_entries: issue_entry_type [ENTRY_COUNT];
+    var compacted_entries: IssueQueueEntry [ENTRY_COUNT];
 
     var selected_valid: logic              ;
     var selected_index: Index              ;
-    var ready         : logic [ENTRY_COUNT];
+    var entry_ready         : logic [ENTRY_COUNT];
 
     always_comb {
         for i in 0..ENTRY_COUNT {
-            ready[i] = entries[i].valid && entries[i].rs1_ready && entries[i].rs2_ready;
+            entry_ready[i] = entries[i].valid && entries[i].rs1_ready && entries[i].rs2_ready;
         }
     }
 
     if ENTRY_COUNT == 8 :select_eight {
-        let ready_low: logic = ready[0] || ready[1] || ready[2] || ready[3];
+        let ready_low: logic = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
 
-        let ready_high: logic = ready[4] || ready[5] || ready[6] || ready[7];
+        let ready_high: logic = entry_ready[4] || entry_ready[5] || entry_ready[6] || entry_ready[7];
 
         var low_index : logic<2>;
         var high_index: logic<2>;
 
-        let low_data01 : euq_type = if ready[0] ? entries[0].data : entries[1].data;
-        let low_data23 : euq_type = if ready[2] ? entries[2].data : entries[3].data;
-        let high_data45: euq_type = if ready[4] ? entries[4].data : entries[5].data;
-        let high_data67: euq_type = if ready[6] ? entries[6].data : entries[7].data;
-        let low_data   : euq_type = if ready[0] || ready[1] ? low_data01 : low_data23;
-        let high_data  : euq_type = if ready[4] || ready[5] ? high_data45 : high_data67;
+        let low_data01 : RenamedInstruction = if entry_ready[0] ? entries[0].data : entries[1].data;
+        let low_data23 : RenamedInstruction = if entry_ready[2] ? entries[2].data : entries[3].data;
+        let high_data45: RenamedInstruction = if entry_ready[4] ? entries[4].data : entries[5].data;
+        let high_data67: RenamedInstruction = if entry_ready[6] ? entries[6].data : entries[7].data;
+        let low_data   : RenamedInstruction = if entry_ready[0] || entry_ready[1] ? low_data01 : low_data23;
+        let high_data  : RenamedInstruction = if entry_ready[4] || entry_ready[5] ? high_data45 : high_data67;
 
         always_comb {
             low_index = switch {
-                ready[0]: 0,
-                ready[1]: 1,
-                ready[2]: 2,
+                entry_ready[0]: 0,
+                entry_ready[1]: 1,
+                entry_ready[2]: 2,
                 default : 3,
             };
             high_index = switch {
-                ready[4]: 0,
-                ready[5]: 1,
-                ready[6]: 2,
+                entry_ready[4]: 0,
+                entry_ready[5]: 1,
+                entry_ready[6]: 2,
                 default : 3,
             };
 
             selected_valid = ready_low || ready_high;
             selected_index = if ready_low ? {1'b0, low_index} : {1'b1, high_index};
-            rvalid         = selected_valid;
+            issue_valid         = selected_valid;
 
             // 重要：selected_indexで8:1 MUXを作らない
-            rdata = if ready_low ? low_data : high_data;
+            issue_data = if ready_low ? low_data : high_data;
         }
     } else {
         always_comb {
-            selected_valid = ready[0] || ready[1] || ready[2] || ready[3];
+            selected_valid = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
 
             selected_index = switch {
-                ready[0]: 0,
-                ready[1]: 1,
-                ready[2]: 2,
+                entry_ready[0]: 0,
+                entry_ready[1]: 1,
+                entry_ready[2]: 2,
                 default : 3,
             };
 
-            rvalid = selected_valid;
-            rdata  = entries[selected_index].data;
+            issue_valid = selected_valid;
+            issue_data  = entries[selected_index].data;
         }
     }
 
     always_comb {
-        wready       = count != ENTRY_COUNT as Count || (rvalid && rready);
+        dispatch_ready       = count != ENTRY_COUNT as Count || (issue_valid && issue_ready);
         oldest_valid = count != 0;
         oldest_data  = entries[0].data;
     }
@@ -137,27 +137,27 @@ module issue_queue #(
         entries_next = entries;
 
         for i in 0..ENTRY_COUNT {
-            if (wakeup0_valid && entries[i].data.rs1_preg == wakeup0_preg)
-                || (wakeup1_valid && entries[i].data.rs1_preg == wakeup1_preg)
-                || (wakeup2_valid && entries[i].data.rs1_preg == wakeup2_preg)
-                || (wakeup3_valid && entries[i].data.rs1_preg == wakeup3_preg) {
+            if (wakeup0_valid && entries[i].data.prs1 == wakeup0_pdst)
+                || (wakeup1_valid && entries[i].data.prs1 == wakeup1_pdst)
+                || (wakeup2_valid && entries[i].data.prs1 == wakeup2_pdst)
+                || (wakeup3_valid && entries[i].data.prs1 == wakeup3_pdst) {
                 entries_next[i].rs1_ready = 1;
             }
 
-            if (wakeup0_valid && entries[i].data.rs2_preg == wakeup0_preg)
-                || (wakeup1_valid && entries[i].data.rs2_preg == wakeup1_preg)
-                || (wakeup2_valid && entries[i].data.rs2_preg == wakeup2_preg)
-                || (wakeup3_valid && entries[i].data.rs2_preg == wakeup3_preg) {
+            if (wakeup0_valid && entries[i].data.prs2 == wakeup0_pdst)
+                || (wakeup1_valid && entries[i].data.prs2 == wakeup1_pdst)
+                || (wakeup2_valid && entries[i].data.prs2 == wakeup2_pdst)
+                || (wakeup3_valid && entries[i].data.prs2 == wakeup3_pdst) {
                 entries_next[i].rs2_ready = 1;
             }
         }
 
         // Issueされたentryまたは分岐予測ミスで取り消す若いentryを削除する
-        let issue_fire       : logic            = rvalid && rready;
-        let squash_branch_age: logic<ROB_WIDTH> = squash_tag - squash_head;
+        let issue_fire       : logic            = issue_valid && issue_ready;
+        let squash_branch_age: logic<ROB_INDEX_WIDTH> = squash_idx - squash_head_idx;
         for i in 0..ENTRY_COUNT {
             remove[i] = (issue_fire && i == (selected_index as u32))
-                || (squash && entries_next[i].valid && (entries_next[i].data.rob_tag - squash_head)
+                || (squash && entries_next[i].valid && (entries_next[i].data.rob_idx - squash_head_idx)
                     >: squash_branch_age);
         }
 
@@ -176,11 +176,11 @@ module issue_queue #(
 
         // 新しい末尾indexに書き込み
         let write_index: Index = count_next[INDEX_WIDTH - 1:0];
-        if wvalid && wready {
+        if dispatch_valid && dispatch_ready {
             entries_next[write_index].valid     =  1;
-            entries_next[write_index].data      =  wdata;
-            entries_next[write_index].rs1_ready =  wrs1ready;
-            entries_next[write_index].rs2_ready =  wrs2ready;
+            entries_next[write_index].data      =  dispatch_data;
+            entries_next[write_index].rs1_ready =  dispatch_rs1_ready;
+            entries_next[write_index].rs2_ready =  dispatch_rs2_ready;
             count_next                          += 1;
         }
     }

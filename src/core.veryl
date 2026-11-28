@@ -13,48 +13,48 @@ module core (
     var rob_allocate_valid: logic         ;
     var rob_allocate_ready: logic         ;
     var rob_allocate_done : logic         ;
-    var rob_allocate_data : rob_entry_type;
-    var rob_allocate_tag  : RobTag        ;
+    var rob_allocate_data : RobEntry;
+    var rob_allocate_idx  : RobIndex        ;
 
     var rob_commit_valid: logic         ;
     var rob_commit_ready: logic         ;
-    var rob_commit_data : rob_entry_type;
+    var rob_commit_data : RobEntry;
 
     var rob_head_valid: logic ;
-    var rob_head_tag  : RobTag;
+    var rob_head_idx  : RobIndex;
 
     var rob_rollback_start: logic         ;
-    var rob_rollback_tag  : RobTag        ;
+    var rob_rollback_idx  : RobIndex        ;
     var rob_rollback_valid: logic         ;
     var rob_rollback_ready: logic         ;
-    var rob_rollback_data : rob_entry_type;
+    var rob_rollback_data : RobEntry;
     var rob_rollback_busy : logic         ;
 
     var rob_rollback_request     : logic ;
-    var rob_rollback_request_tag : RobTag;
-    var rob_rollback_request_head: RobTag;
+    var rob_rollback_request_idx : RobIndex;
+    var rob_rollback_request_head_idx: RobIndex;
     var rob_rollback_request_pc  : Addr  ;
 
     let rob_rollback_fire       : logic = rob_rollback_valid && rob_rollback_ready;
     let rob_rollback_restores_rd: logic = rob_rollback_fire && rob_rollback_data.ctrl.rwb_en
-        && (rob_rollback_data.rd_areg != 0);
+        && (rob_rollback_data.ldst != 0);
 
 
-    ///////////////////////////////// IF Stage /////////////////////////////////
+    ///////////////////////////////// Frontend Redirect /////////////////////////////////
 
-    var control_hazard        : logic;
-    var control_hazard_pc_next: Addr ;
+    var recovery_redirect_valid        : logic;
+    var recovery_redirect_pc: Addr ;
     var fencei_redirect       : logic;
-    var backend_redirect      : logic;
-    var alu_redirect          : logic;
-    var csr_redirect          : logic;
+    var csr_redirect_valid      : logic;
+    var mispredict_redirect          : logic;
+    var csr_redirect_request          : logic;
 
-    var prediction_redirect : logic;
+    var pred_redirect_valid : logic;
     var prediction_fetch_now: logic;
     var ids_imm             : UIntX;
     var ids_pred_target     : Addr ;
 
-    let frontend_redirect: logic = control_hazard || fencei_redirect || prediction_redirect;
+    let frontend_redirect: logic = recovery_redirect_valid || fencei_redirect || pred_redirect_valid;
     var alu_next_pc      : Addr ;
     always_comb {
         i_membus.is_redirect = frontend_redirect;
@@ -63,8 +63,8 @@ module core (
         i_membus.redirect_fetch_now = prediction_fetch_now;
         i_membus.redirect_fetch_pc  = ids_pred_target;
 
-        if control_hazard {
-            i_membus.next_pc = control_hazard_pc_next;
+        if recovery_redirect_valid {
+            i_membus.next_pc = recovery_redirect_pc;
         } else if fencei_redirect {
             i_membus.next_pc = alu_next_pc;
         } else {
@@ -76,7 +76,7 @@ module core (
 
     let ids_inst_bits = i_membus.rdata;
 
-    let ids_fire      : logic         = i_membus.rvalid && i_membus.rready;
+    let dispatch_fire      : logic         = i_membus.rvalid && i_membus.rready;
     var ids_inst_valid: logic        ;
     var ids_ctrl      : InstCtrl     ;
     var ids_expt      : ExceptionInfo;
@@ -99,8 +99,8 @@ module core (
     let ids_pc: Addr = i_membus.raddr;
 
     always_comb {
-        prediction_redirect  = !control_hazard && ids_fire && ids_pred_taken;
-        prediction_fetch_now = ids_fire && ids_pred_taken;
+        pred_redirect_valid  = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
+        prediction_fetch_now = dispatch_fire && ids_pred_taken;
         ids_pred_target      = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
     }
 
@@ -134,11 +134,11 @@ module core (
         default    : 0,
     };
 
-    let ids_rd_areg   : ArchReg = ids_inst_bits[11:7];
-    let ids_rs1_areg  : ArchReg = ids_inst_bits[19:15];
-    let ids_rs2_areg  : ArchReg = ids_inst_bits[24:20];
-    let ids_writes_rd : logic   = ids_ctrl.rwb_en && ids_rd_areg != 0;
-    let ids_preg_ready: logic   = !ids_writes_rd || flist_rvalid;
+    let ids_ldst   : ArchReg = ids_inst_bits[11:7];
+    let ids_lrs1  : ArchReg = ids_inst_bits[19:15];
+    let ids_lrs2  : ArchReg = ids_inst_bits[24:20];
+    let ids_writes_rd : logic   = ids_ctrl.rwb_en && ids_ldst != 0;
+    let rename_ready: logic   = !ids_writes_rd || flist_rvalid;
 
     var rmt_read1_data : PhysReg;
     var rmt_read2_data : PhysReg;
@@ -151,33 +151,33 @@ module core (
 
     var rmt_flush: logic;
 
-    let ids_new_preg: PhysReg = flist_rdata;
-    let ids_old_preg: PhysReg = rmt_write_old;
+    let rename_pdst: PhysReg = flist_rdata;
+    let rename_stale_pdst: PhysReg = rmt_write_old;
 
-    let rename_fire: logic = ids_fire && ids_writes_rd;
+    let rename_dst_fire: logic = dispatch_fire && ids_writes_rd;
 
     always_comb {
-        flist_rready = rename_fire;
+        flist_rready = rename_dst_fire;
 
-        rmt_read1_addr = ids_rs1_areg;
-        rmt_read2_addr = ids_rs2_areg;
+        rmt_read1_addr = ids_lrs1;
+        rmt_read2_addr = ids_lrs2;
 
         // RMT writeはrollback優先
-        rmt_write_valid = rob_rollback_restores_rd || rename_fire;
+        rmt_write_valid = rob_rollback_restores_rd || rename_dst_fire;
         if rob_rollback_restores_rd {
-            rmt_write_addr = rob_rollback_data.rd_areg;
-            rmt_write_data = rob_rollback_data.old_preg;
+            rmt_write_addr = rob_rollback_data.ldst;
+            rmt_write_data = rob_rollback_data.stale_pdst;
         } else {
-            rmt_write_addr = ids_rd_areg;
-            rmt_write_data = ids_new_preg;
+            rmt_write_addr = ids_ldst;
+            rmt_write_data = rename_pdst;
         }
 
-        rmt_flush = backend_redirect;
+        rmt_flush = csr_redirect_valid;
     }
 
     var csru_priv_mode: PrivMode;
 
-    var prf_busy: logic [PREG_COUNT];
+    var busy_table: logic [PREG_COUNT];
 
     var alu_read1_addr   : PhysReg;
     var alu_read1_data   : UIntX  ;
@@ -210,46 +210,46 @@ module core (
     var csru_write_data  : UIntX  ;
 
     var alu_oldest_valid   : logic   ;
-    var alu_oldest_data    : euq_type;
+    var alu_oldest_data    : RenamedInstruction;
     var loadu_oldest_valid : logic   ;
-    var loadu_oldest_data  : euq_type;
+    var loadu_oldest_data  : RenamedInstruction;
     var storeu_oldest_valid: logic   ;
-    var storeu_oldest_data : euq_type;
+    var storeu_oldest_data : RenamedInstruction;
     var mdu_oldest_valid   : logic   ;
-    var mdu_oldest_data    : euq_type;
+    var mdu_oldest_data    : RenamedInstruction;
     var csru_oldest_valid  : logic   ;
-    var csru_oldest_data   : euq_type;
+    var csru_oldest_data   : RenamedInstruction;
 
-    var alu_wready  : logic   ;
-    var alu_wvalid  : logic   ;
-    var alu_rready  : logic   ;
-    var alu_rvalid  : logic   ;
-    var alu_wdata   : euq_type;
-    var alu_rdata   : euq_type;
-    var alu_grant   : logic   ;
+    var alu_dispatch_ready  : logic   ;
+    var alu_dispatch_valid  : logic   ;
+    var alu_issue_ready  : logic   ;
+    var alu_issue_valid  : logic   ;
+    var alu_dispatch_data   : RenamedInstruction;
+    var alu_issue_data   : RenamedInstruction;
+    var alu_issue_fire   : logic   ;
     var alu_complete: logic   ;
 
-    var loadu_wready  : logic   ;
-    var loadu_wvalid  : logic   ;
-    var loadu_rready  : logic   ;
-    var loadu_rvalid  : logic   ;
-    var loadu_wdata   : euq_type;
-    var loadu_rdata   : euq_type;
-    var loadu_grant   : logic   ;
+    var load_dispatch_ready  : logic   ;
+    var load_dispatch_valid  : logic   ;
+    var load_issue_ready  : logic   ;
+    var load_issue_valid  : logic   ;
+    var load_dispatch_data   : RenamedInstruction;
+    var load_issue_data   : RenamedInstruction;
+    var load_issue_fire   : logic   ;
     var loadu_complete: logic   ;
 
-    var storeu_wready  : logic   ;
-    var storeu_wvalid  : logic   ;
-    var storeu_rready  : logic   ;
-    var storeu_rvalid  : logic   ;
-    var storeu_wdata   : euq_type;
-    var storeu_rdata   : euq_type;
-    var storeu_grant   : logic   ;
+    var store_dispatch_ready  : logic   ;
+    var store_dispatch_valid  : logic   ;
+    var store_issue_ready  : logic   ;
+    var store_issue_valid  : logic   ;
+    var store_dispatch_data   : RenamedInstruction;
+    var store_issue_data   : RenamedInstruction;
+    var store_issue_fire   : logic   ;
     var storeu_complete: logic   ;
 
     var memu_active        : logic   ;
     var memu_active_is_load: logic   ;
-    var memu_active_entry  : euq_type;
+    var memu_active_entry  : RenamedInstruction;
     var memu_active_addr   : Addr    ;
     var memu_active_rs2    : UIntX   ;
 
@@ -263,60 +263,60 @@ module core (
     var memu_response_done: logic   ;
     var memu_killed       : logic   ;
 
-    var mdu_wready       : logic   ;
-    var mdu_wvalid       : logic   ;
-    var mdu_rready       : logic   ;
-    var mdu_rvalid       : logic   ;
-    var mdu_wdata        : euq_type;
-    var mdu_rdata        : euq_type;
-    var mdu_grant        : logic   ;
+    var mdu_dispatch_ready       : logic   ;
+    var mdu_dispatch_valid       : logic   ;
+    var mdu_issue_ready       : logic   ;
+    var mdu_issue_valid       : logic   ;
+    var mdu_dispatch_data        : RenamedInstruction;
+    var mdu_issue_data        : RenamedInstruction;
+    var mdu_issue_fire        : logic   ;
     var mdu_complete     : logic   ;
-    var mdu_active_entry : euq_type;
+    var mdu_active_entry : RenamedInstruction;
     var mdu_response_done: logic   ;
     var mdu_killed       : logic   ;
 
-    var csru_wready  : logic   ;
-    var csru_wvalid  : logic   ;
-    var csru_rready  : logic   ;
-    var csru_rvalid  : logic   ;
-    var csru_wdata   : euq_type;
-    var csru_rdata   : euq_type;
-    var csru_grant   : logic   ;
+    var csr_dispatch_ready  : logic   ;
+    var csr_dispatch_valid  : logic   ;
+    var csr_issue_ready  : logic   ;
+    var csr_issue_valid  : logic   ;
+    var csr_dispatch_data   : RenamedInstruction;
+    var csr_issue_data   : RenamedInstruction;
+    var csr_issue_fire   : logic   ;
     var csru_complete: logic   ;
 
     var csru_active         : logic   ;
-    var csru_active_entry   : euq_type;
+    var csru_active_entry   : RenamedInstruction;
     var csru_active_rs1_data: UIntX   ;
 
-    var dispatch_wrs1ready: logic;
-    var dispatch_wrs2ready: logic;
+    var dispatch_rs1_ready: logic;
+    var dispatch_rs2_ready: logic;
 
     always_ff {
         if_reset {
             for i in 0..PREG_COUNT {
-                prf_busy[i] = 0;
+                busy_table[i] = 0;
             }
         } else {
             // 実行完了を先に反映
             if alu_write_valid {
-                prf_busy[alu_write_addr] = 0;
+                busy_table[alu_write_addr] = 0;
             }
             if loadu_write_valid {
-                prf_busy[loadu_write_addr] = 0;
+                busy_table[loadu_write_addr] = 0;
             }
             if mdu_write_valid {
-                prf_busy[mdu_write_addr] = 0;
+                busy_table[mdu_write_addr] = 0;
             }
             if csru_write_valid {
-                prf_busy[csru_write_addr] = 0;
+                busy_table[csru_write_addr] = 0;
             }
             if rob_rollback_restores_rd {
-                prf_busy[rob_rollback_data.rd_preg] = 0;
+                busy_table[rob_rollback_data.pdst] = 0;
             }
 
             // 新規割当
-            if rename_fire {
-                prf_busy[ids_new_preg] = 1;
+            if rename_dst_fire {
+                busy_table[rename_pdst] = 1;
             }
         }
     }
@@ -336,34 +336,34 @@ module core (
     let ids_is_muldiv : logic = ids_ctrl.is_muldiv;
     let ids_is_fence_i: logic = ids_inst_bits[6:0] == OP_MISC_MEM && ids_inst_bits[14:12] == 3'b001;
 
-    var dispatch_data: euq_type;
+    var dispatch_data: RenamedInstruction;
 
     // 未解決の(csr or fence.i)命令がROB内にある
-    var serial_pending: logic;
+    var serializing_inst_pending: logic;
     // 未解決のbranch命令がROB内にある
-    var branch_pending: logic;
+    var unresolved_branch: logic;
 
     let ids_is_serial     : logic = ids_is_csr || ids_is_fence_i;
     let ids_is_spec_branch: logic = inst_is_br(ids_ctrl) || ids_is_jalr;
 
     always_comb {
-        // ID rready: 該当キューが空き + ROB 空き
-        let ids_target_ready: logic = switch {
-            ids_pre_is_load  : loadu_wready,
-            ids_pre_is_store : storeu_wready,
-            ids_pre_is_muldiv: mdu_wready,
-            ids_pre_is_csr   : csru_wready,
-            default          : alu_wready,
+        // Dispatch ready: 該当キューが空き + ROB 空き
+        let dispatch_target_ready: logic = switch {
+            ids_pre_is_load  : load_dispatch_ready,
+            ids_pre_is_store : store_dispatch_ready,
+            ids_pre_is_muldiv: mdu_dispatch_ready,
+            ids_pre_is_csr   : csr_dispatch_ready,
+            default          : alu_dispatch_ready,
         };
-        i_membus.rready = !rob_rollback_busy && !rob_rollback_start && !serial_pending && rob_allocate_ready
-            && ids_target_ready && ids_preg_ready && (!branch_pending || !ids_is_spec_branch) && !csr_redirect;
+        i_membus.rready = !rob_rollback_busy && !rob_rollback_start && !serializing_inst_pending && rob_allocate_ready
+            && dispatch_target_ready && rename_ready && (!unresolved_branch || !ids_is_spec_branch) && !csr_redirect_request;
 
-        // 該当キューの wvalid / wdata を駆動
-        alu_wvalid    = ids_fire && ids_is_alu;
-        loadu_wvalid  = ids_fire && ids_is_load;
-        storeu_wvalid = ids_fire && ids_is_store;
-        mdu_wvalid    = ids_fire && ids_is_muldiv;
-        csru_wvalid   = ids_fire && ids_is_csr;
+        // 該当キューの dispatch_valid / dispatch_data を駆動
+        alu_dispatch_valid    = dispatch_fire && ids_is_alu;
+        load_dispatch_valid  = dispatch_fire && ids_is_load;
+        store_dispatch_valid = dispatch_fire && ids_is_store;
+        mdu_dispatch_valid    = dispatch_fire && ids_is_muldiv;
+        csr_dispatch_valid   = dispatch_fire && ids_is_csr;
 
         // dispatch_data を組み立て
         dispatch_data.addr        = ids_pc;
@@ -371,44 +371,44 @@ module core (
         dispatch_data.ctrl        = ids_ctrl;
         dispatch_data.imm         = ids_imm;
         dispatch_data.expt        = ids_expt;
-        dispatch_data.rs1_preg    = rmt_read1_data;
-        dispatch_data.rs2_preg    = rmt_read2_data;
-        dispatch_data.rd_preg     = ids_new_preg;
-        dispatch_data.old_preg    = ids_old_preg;
-        dispatch_data.rob_tag     = rob_allocate_tag;
+        dispatch_data.prs1    = rmt_read1_data;
+        dispatch_data.prs2    = rmt_read2_data;
+        dispatch_data.pdst     = rename_pdst;
+        dispatch_data.stale_pdst    = rename_stale_pdst;
+        dispatch_data.rob_idx     = rob_allocate_idx;
         dispatch_data.pred_taken  = ids_pred_taken;
         dispatch_data.pred_target = ids_pred_target;
         dispatch_data.uses_rs1    = ids_uses_rs1;
         dispatch_data.uses_rs2    = ids_uses_rs2;
 
         // issue_queue に今回入れる命令の readyを生成
-        dispatch_wrs1ready = !dispatch_data.uses_rs1 || !prf_busy[dispatch_data.rs1_preg]
-            || (alu_write_valid && alu_write_addr == dispatch_data.rs1_preg)
-            || (loadu_write_valid && loadu_write_addr == dispatch_data.rs1_preg)
-            || (mdu_write_valid && mdu_write_addr == dispatch_data.rs1_preg)
-            || (csru_write_valid && csru_write_addr == dispatch_data.rs1_preg);
-        dispatch_wrs2ready = !dispatch_data.uses_rs2 || !prf_busy[dispatch_data.rs2_preg]
-            || (alu_write_valid && alu_write_addr == dispatch_data.rs2_preg)
-            || (loadu_write_valid && loadu_write_addr == dispatch_data.rs2_preg)
-            || (mdu_write_valid && mdu_write_addr == dispatch_data.rs2_preg)
-            || (csru_write_valid && csru_write_addr == dispatch_data.rs2_preg);
+        dispatch_rs1_ready = !dispatch_data.uses_rs1 || !busy_table[dispatch_data.prs1]
+            || (alu_write_valid && alu_write_addr == dispatch_data.prs1)
+            || (loadu_write_valid && loadu_write_addr == dispatch_data.prs1)
+            || (mdu_write_valid && mdu_write_addr == dispatch_data.prs1)
+            || (csru_write_valid && csru_write_addr == dispatch_data.prs1);
+        dispatch_rs2_ready = !dispatch_data.uses_rs2 || !busy_table[dispatch_data.prs2]
+            || (alu_write_valid && alu_write_addr == dispatch_data.prs2)
+            || (loadu_write_valid && loadu_write_addr == dispatch_data.prs2)
+            || (mdu_write_valid && mdu_write_addr == dispatch_data.prs2)
+            || (csru_write_valid && csru_write_addr == dispatch_data.prs2);
 
         // dispatch_data を代入
-        alu_wdata    = dispatch_data;
-        loadu_wdata  = dispatch_data;
-        storeu_wdata = dispatch_data;
-        mdu_wdata    = dispatch_data;
-        csru_wdata   = dispatch_data;
+        alu_dispatch_data    = dispatch_data;
+        load_dispatch_data  = dispatch_data;
+        store_dispatch_data = dispatch_data;
+        mdu_dispatch_data    = dispatch_data;
+        csr_dispatch_data   = dispatch_data;
 
         // === ROB allocate (dispatch 時) ===
-        rob_allocate_valid           = ids_fire;
+        rob_allocate_valid           = dispatch_fire;
         rob_allocate_done            = 0;
         rob_allocate_data.addr       = ids_pc;
         rob_allocate_data.bits       = ids_inst_bits;
         rob_allocate_data.ctrl       = ids_ctrl;
-        rob_allocate_data.rd_areg    = ids_rd_areg;
-        rob_allocate_data.rd_preg    = ids_new_preg;
-        rob_allocate_data.old_preg   = ids_old_preg;
+        rob_allocate_data.ldst    = ids_ldst;
+        rob_allocate_data.pdst    = rename_pdst;
+        rob_allocate_data.stale_pdst   = rename_stale_pdst;
         rob_allocate_data.expt       = ids_expt;
         rob_allocate_data.raise_trap = 0;
     }
@@ -435,34 +435,34 @@ module core (
         }
     }
 
-    ///////////////////////////////// EX Stage /////////////////////////////////
+    ///////////////////////////////// Execution /////////////////////////////////
 
     always_comb {
-        alu_read1_addr    = alu_rdata.rs1_preg;
-        alu_read2_addr    = alu_rdata.rs2_preg;
-        loadu_read_addr   = loadu_rdata.rs1_preg;
-        storeu_read1_addr = storeu_rdata.rs1_preg;
-        storeu_read2_addr = storeu_rdata.rs2_preg;
-        mdu_read1_addr    = mdu_rdata.rs1_preg;
-        mdu_read2_addr    = mdu_rdata.rs2_preg;
-        csru_read_addr    = csru_rdata.rs1_preg;
+        alu_read1_addr    = alu_issue_data.prs1;
+        alu_read2_addr    = alu_issue_data.prs2;
+        loadu_read_addr   = load_issue_data.prs1;
+        storeu_read1_addr = store_issue_data.prs1;
+        storeu_read2_addr = store_issue_data.prs2;
+        mdu_read1_addr    = mdu_issue_data.prs1;
+        mdu_read2_addr    = mdu_issue_data.prs2;
+        csru_read_addr    = csr_issue_data.prs1;
     }
 
-    // *_grant     実行ユニットへ命令を受理させる
+    // *_issue_fire 実行ユニットへ命令を発行する
     // *_done      実行ユニットの処理結果が有効
     // *_complete  ROB completeポートを獲得
-    // *_rready    キューから命令を取り出す
+    // *_issue_ready キューから命令を取り出す
 
-    ///////////////////////////////// EX Stage (ALU) /////////////////////////////////
+    ///////////////////////////////// ALU / Branch Execution /////////////////////////////////
 
     var alu_op1: UIntX;
     var alu_op2: UIntX;
 
     always_comb {
-        let rs1_areg: ArchReg = alu_rdata.bits[19:15];
-        let rs2_areg: ArchReg = alu_rdata.bits[24:20];
+        let rs1_areg: ArchReg = alu_issue_data.bits[19:15];
+        let rs2_areg: ArchReg = alu_issue_data.bits[24:20];
 
-        case alu_rdata.ctrl.itype {
+        case alu_issue_data.ctrl.itype {
             InstType::R, InstType::B: {
                 // R-type (add, sub, and, ...) / B-type (branch)
                 alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
@@ -471,13 +471,13 @@ module core (
             InstType::I, InstType::S: {
                 // I-type (addi, load, store, JALR, CSR) / S-type
                 alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
-                alu_op2 = alu_rdata.imm;
+                alu_op2 = alu_issue_data.imm;
             }
             InstType::U, InstType::J: {
                 // U-type (LUI, AUIPC) / J-type (JAL)
                 // op1 = PC, op2 = immediate
-                alu_op1 = alu_rdata.addr;
-                alu_op2 = alu_rdata.imm;
+                alu_op1 = alu_issue_data.addr;
+                alu_op2 = alu_issue_data.imm;
             }
             default: {
                 alu_op1 = 0;
@@ -487,53 +487,53 @@ module core (
 
     }
 
-    let alu_is_fence_i: logic = alu_rdata.bits[6:0] == OP_MISC_MEM && alu_rdata.bits[14:12] == 3'b001;
-    let alu_at_head   : logic = rob_head_valid && rob_head_tag == alu_rdata.rob_tag;
+    let alu_is_fence_i: logic = alu_issue_data.bits[6:0] == OP_MISC_MEM && alu_issue_data.bits[14:12] == 3'b001;
+    let alu_at_head   : logic = rob_head_valid && rob_head_idx == alu_issue_data.rob_idx;
     assign fencei_redirect = alu_complete && alu_is_fence_i;
 
     var alu_result: UIntX;
     inst alu_alu: alu (
-        ctrl  : alu_rdata.ctrl,
+        ctrl  : alu_issue_data.ctrl,
         op1   : alu_op1       ,
         op2   : alu_op2       ,
         result: alu_result    ,
     );
 
-    let alu_is_br  : logic = inst_is_br(alu_rdata.ctrl);
-    let alu_is_jalr: logic = alu_rdata.ctrl.is_jump && alu_rdata.ctrl.itype == InstType::I;
-    // let alu_is_jal : logic = alu_rdata.ctrl.is_jump && alu_rdata.ctrl.itype == InstType::J;
+    let alu_is_br  : logic = inst_is_br(alu_issue_data.ctrl);
+    let alu_is_jalr: logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::I;
+    // let alu_is_jal : logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::J;
 
-    let alu_jalr_target: Addr = (alu_read1_data + alu_rdata.imm) & ~1;
+    let alu_jalr_target: Addr = (alu_read1_data + alu_issue_data.imm) & ~1;
 
-    var alu_br_take: logic;
+    var branch_taken: logic;
     inst alu_bru: brunit (
-        funct3: alu_rdata.ctrl.funct3,
+        funct3: alu_issue_data.ctrl.funct3,
         op1   : alu_op1              ,
         op2   : alu_op2              ,
-        take  : alu_br_take          ,
+        take  : branch_taken          ,
     );
 
-    let alu_mispredict: logic = alu_rvalid
-        && ((alu_is_br && alu_rdata.pred_taken != alu_br_take)
-            || (alu_is_jalr && (alu_rdata.pred_taken != 1 || alu_rdata.pred_target != alu_jalr_target)));
+    let branch_mispredict: logic = alu_issue_valid
+        && ((alu_is_br && alu_issue_data.pred_taken != branch_taken)
+            || (alu_is_jalr && (alu_issue_data.pred_taken != 1 || alu_issue_data.pred_target != alu_jalr_target)));
 
-    let alu_writes_rd: logic = alu_rvalid && alu_rdata.ctrl.rwb_en && alu_rdata.bits[11:7] != 0;
+    let alu_writes_rd: logic = alu_issue_valid && alu_issue_data.ctrl.rwb_en && alu_issue_data.bits[11:7] != 0;
 
     let alu_writeback_data: UIntX = switch {
-        alu_rdata.ctrl.is_jump: alu_next_pc,
-        alu_rdata.ctrl.is_lui : alu_rdata.imm,
+        alu_issue_data.ctrl.is_jump: alu_next_pc,
+        alu_issue_data.ctrl.is_lui : alu_issue_data.imm,
         default               : alu_result,
     };
 
     always_comb {
-        alu_next_pc = alu_rdata.addr + (if alu_rdata.ctrl.is_rvc ? 2 : 4);
+        alu_next_pc = alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4);
 
-        alu_write_valid = alu_writes_rd && alu_rready;
-        alu_write_addr  = alu_rdata.rd_preg;
+        alu_write_valid = alu_writes_rd && alu_issue_ready;
+        alu_write_addr  = alu_issue_data.pdst;
         alu_write_data  = alu_writeback_data;
     }
 
-    ///////////////////////////////// EX Stage (MDU) /////////////////////////////////
+    ///////////////////////////////// MDU Execution /////////////////////////////////
 
     var mdu_ready       : logic;
     var mdu_result      : UIntX;
@@ -543,10 +543,10 @@ module core (
     inst mdu: muldivunit (
         clk                            ,
         rst                            ,
-        valid  : mdu_grant             ,
+        valid  : mdu_issue_fire             ,
         ready  : mdu_ready             ,
-        funct3 : mdu_rdata.ctrl.funct3 ,
-        is_op32: mdu_rdata.ctrl.is_op32,
+        funct3 : mdu_issue_data.ctrl.funct3 ,
+        is_op32: mdu_issue_data.ctrl.is_op32,
         op1    : mdu_read1_data        ,
         op2    : mdu_read2_data        ,
         rvalid : mdu_result_valid      ,
@@ -558,7 +558,7 @@ module core (
             mdu_busy         = 0;
             mdu_active_entry = '0;
             mdu_killed       = 0;
-        } else if backend_redirect {
+        } else if csr_redirect_valid {
             mdu_busy         = 0;
             mdu_active_entry = '0;
             mdu_killed       = 0;
@@ -566,20 +566,20 @@ module core (
             // killされた命令でもMDU自体は完了させて解放する
             mdu_busy   = 0;
             mdu_killed = 0;
-        } else if mdu_grant {
+        } else if mdu_issue_fire {
             // Issue Queueから取り出した命令をMDU内で保持する
             mdu_busy         = 1;
-            mdu_active_entry = mdu_rdata;
+            mdu_active_entry = mdu_issue_data;
             mdu_killed       = 0;
-        } else if rob_rollback_request && mdu_busy && (mdu_active_entry.rob_tag - rob_rollback_request_head)
-            >: (rob_rollback_request_tag - rob_rollback_request_head) {
+        } else if rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
+            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
             // branchより若い実行中MDU命令をsquashする
             // 演算は止めず結果だけを破棄する
             mdu_killed = 1;
         }
     }
 
-    ///////////////////////////////// EX Stage (MEMU) /////////////////////////////////
+    ///////////////////////////////// Load/Store Execution /////////////////////////////////
 
     always_comb {
         memu_input_ctrl = '0;
@@ -590,13 +590,13 @@ module core (
             memu_input_ctrl = memu_active_entry.ctrl;
             memu_input_addr = memu_active_addr;
             memu_input_rs2  = memu_active_rs2;
-        } else if loadu_grant {
-            memu_input_ctrl = loadu_rdata.ctrl;
-            memu_input_addr = loadu_read_data + loadu_rdata.imm;
+        } else if load_issue_fire {
+            memu_input_ctrl = load_issue_data.ctrl;
+            memu_input_addr = loadu_read_data + load_issue_data.imm;
             memu_input_rs2  = 0;
-        } else if storeu_grant {
-            memu_input_ctrl = storeu_rdata.ctrl;
-            memu_input_addr = storeu_read1_data + storeu_rdata.imm;
+        } else if store_issue_fire {
+            memu_input_ctrl = store_issue_data.ctrl;
+            memu_input_addr = storeu_read1_data + store_issue_data.imm;
             memu_input_rs2  = storeu_read2_data;
         }
     }
@@ -604,7 +604,7 @@ module core (
     inst memu: memunit (
         clk   : clk                                       ,
         rst   : rst                                       ,
-        valid : memu_active || loadu_grant || storeu_grant,
+        valid : memu_active || load_issue_fire || store_issue_fire,
         ctrl  : memu_input_ctrl                           ,
         addr  : memu_input_addr                           ,
         rs2   : memu_input_rs2                            ,
@@ -624,7 +624,7 @@ module core (
             memu_active_addr    = 0;
             memu_active_rs2     = 0;
             memu_killed         = 0;
-        } else if backend_redirect {
+        } else if csr_redirect_valid {
             memu_active         = 0;
             memu_active_is_load = 0;
             memu_active_entry   = '0;
@@ -635,40 +635,40 @@ module core (
             // killされた命令でもMEMU自体は完了させて解放する
             memu_active = 0;
             memu_killed = 0;
-        } else if loadu_grant {
+        } else if load_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
             memu_active         = 1;
             memu_active_is_load = 1;
-            memu_active_entry   = loadu_rdata;
-            memu_active_addr    = loadu_read_data + loadu_rdata.imm;
+            memu_active_entry   = load_issue_data;
+            memu_active_addr    = loadu_read_data + load_issue_data.imm;
             memu_active_rs2     = 0;
             memu_killed         = 0;
-        } else if storeu_grant {
+        } else if store_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
             memu_active         = 1;
             memu_active_is_load = 0;
-            memu_active_entry   = storeu_rdata;
-            memu_active_addr    = storeu_read1_data + storeu_rdata.imm;
+            memu_active_entry   = store_issue_data;
+            memu_active_addr    = storeu_read1_data + store_issue_data.imm;
             memu_active_rs2     = storeu_read2_data;
             memu_killed         = 0;
-        } else if rob_rollback_request && memu_active && (memu_active_entry.rob_tag - rob_rollback_request_head)
-            >: (rob_rollback_request_tag - rob_rollback_request_head) {
+        } else if rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
+            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
             // branchより若い実行中MEMU命令をsquashする
             // 演算は止めず結果だけを破棄する
             memu_killed = 1;
         }
     }
 
-    let storeu_at_head: logic = storeu_rvalid && rob_head_valid && rob_head_tag == storeu_rdata.rob_tag;
+    let storeu_at_head: logic = store_issue_valid && rob_head_valid && rob_head_idx == store_issue_data.rob_idx;
 
-    ///////////////////////////////// EX Stage (CSRU) /////////////////////////////////
+    ///////////////////////////////// CSR / System Execution /////////////////////////////////
 
     var csru_result     : UIntX;
     var csru_raise_trap : logic;
     var csru_trap_vector: Addr ;
     var csru_trap_return: logic;
 
-    let csru_at_head: logic = csru_rvalid && rob_head_valid && rob_head_tag == csru_rdata.rob_tag;
+    let csru_at_head: logic = csr_issue_valid && rob_head_valid && rob_head_idx == csr_issue_data.rob_idx;
 
     inst csru: csrunit (
         clk                                       ,
@@ -698,44 +698,44 @@ module core (
             csru_active          = 0;
             csru_active_entry    = '0;
             csru_active_rs1_data = 0;
-        } else if backend_redirect {
+        } else if csr_redirect_valid {
             csru_active          = 0;
             csru_active_entry    = '0;
             csru_active_rs1_data = 0;
         } else if csru_complete {
             csru_active = 0;
-        } else if csru_grant {
+        } else if csr_issue_fire {
             csru_active          = 1;
-            csru_active_entry    = csru_rdata;
+            csru_active_entry    = csr_issue_data;
             csru_active_rs1_data = csru_read_data;
         }
     }
 
-    ///////////////////////////////// EX Stage (Issue / Completion) /////////////////////////////////
+    ///////////////////////////////// Issue / Completion / Writeback /////////////////////////////////
 
-    let load_has_older_store: logic = storeu_oldest_valid && (storeu_oldest_data.rob_tag - rob_head_tag)
-        <: (loadu_rdata.rob_tag - rob_head_tag);
+    let load_has_older_store: logic = storeu_oldest_valid && (storeu_oldest_data.rob_idx - rob_head_idx)
+        <: (load_issue_data.rob_idx - rob_head_idx);
 
-    // Select: issue_queueのrvalidはソースレジスタがreadyなentryを示す
-    // Issue: grantが成立すると演算器へ投入し、Issue Queueから取り除く
-    let load_candidate : logic = loadu_rvalid && !load_has_older_store;
-    let store_candidate: logic = storeu_rvalid && storeu_at_head;
+    // Select: issue_queueのissue_validはソースレジスタがreadyなentryを示す
+    // Issue: issue_fireが成立すると演算器へ投入し、Issue Queueから取り除く
+    let load_candidate : logic = load_issue_valid && !load_has_older_store;
+    let store_candidate: logic = store_issue_valid && storeu_at_head;
 
     always_comb {
         // Storeはprecise state維持のためROB先頭のみ
-        storeu_grant = !memu_active && store_candidate;
+        store_issue_fire = !memu_active && store_candidate;
         // プログラム順で古いStoreがないLoadは、ROB先頭になる前でも実行可能
-        loadu_grant = !memu_active && !storeu_grant && load_candidate;
+        load_issue_fire = !memu_active && !store_issue_fire && load_candidate;
         // MDUがidleなら実行開始・継続
-        mdu_grant = mdu_rvalid && mdu_ready && !mdu_busy;
+        mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_busy;
         // CSRはROB先頭かつoperand readyなら実行
-        csru_grant = !csru_active && csru_rvalid && csru_at_head;
+        csr_issue_fire = !csru_active && csr_issue_valid && csru_at_head;
         // ALUは(fence_iでないまたはROB先頭)かつoperand readyなら実行開始・継続
-        alu_grant = alu_rvalid && (!alu_is_fence_i || alu_at_head);
+        alu_issue_fire = alu_issue_valid && (!alu_is_fence_i || alu_at_head);
     }
 
     always_comb {
-        alu_complete = alu_grant;
+        alu_complete = alu_issue_fire;
 
         // 内部の演算が完了したか
         mdu_response_done  = mdu_busy && mdu_result_valid;
@@ -743,11 +743,11 @@ module core (
 
         // 既にkill済みまたはこのcycleにrollback対象になった場合は演算結果をPRF/ROBへ送らない
         let mdu_killed_now : logic = mdu_killed
-            || (rob_rollback_request && mdu_busy && (mdu_active_entry.rob_tag - rob_rollback_request_head)
-                >: (rob_rollback_request_tag - rob_rollback_request_head));
+            || (rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
+                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
         let memu_killed_now: logic = memu_killed
-            || (rob_rollback_request && memu_active && (memu_active_entry.rob_tag - rob_rollback_request_head)
-                >: (rob_rollback_request_tag - rob_rollback_request_head));
+            || (rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
+                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
 
         // killされた命令は完了扱いにしない
         mdu_complete  = mdu_response_done && !mdu_killed_now;
@@ -760,57 +760,57 @@ module core (
 
     always_comb {
         // Issue Queueのdequeueと、実行完了時のPRF Writeback (Commitとは別)
-        alu_rready    = alu_grant;
-        mdu_rready    = mdu_grant;
-        loadu_rready  = loadu_grant;
-        storeu_rready = storeu_grant;
-        csru_rready   = csru_grant;
+        alu_issue_ready    = alu_issue_fire;
+        mdu_issue_ready    = mdu_issue_fire;
+        load_issue_ready  = load_issue_fire;
+        store_issue_ready = store_issue_fire;
+        csr_issue_ready   = csr_issue_fire;
 
         loadu_write_valid = loadu_complete && memu_active_entry.ctrl.is_load && memu_active_entry.bits[11:7] != 0;
-        loadu_write_addr  = if memu_active_is_load ? memu_active_entry.rd_preg : 0;
+        loadu_write_addr  = if memu_active_is_load ? memu_active_entry.pdst : 0;
         loadu_write_data  = if memu_active_is_load ? memu_result : 0;
 
         csru_write_valid = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0;
-        csru_write_addr  = csru_active_entry.rd_preg;
+        csru_write_addr  = csru_active_entry.pdst;
         csru_write_data  = csru_result;
 
         mdu_write_valid = mdu_complete && mdu_active_entry.ctrl.rwb_en && mdu_active_entry.bits[11:7] != 0;
-        mdu_write_addr  = mdu_active_entry.rd_preg;
+        mdu_write_addr  = mdu_active_entry.pdst;
         mdu_write_data  = mdu_result;
     }
 
-    let alu_recovery_pc: Addr = switch {
+    let branch_actual_next_pc: Addr = switch {
         alu_is_jalr: alu_jalr_target,
-        alu_br_take: (alu_rdata.addr + alu_rdata.imm),
-        default    : (alu_rdata.addr + (if alu_rdata.ctrl.is_rvc ? 2 : 4))
+        branch_taken: (alu_issue_data.addr + alu_issue_data.imm),
+        default    : (alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4))
     };
 
     always_comb {
-        alu_redirect = alu_complete && alu_mispredict;
-        csr_redirect = csru_complete && csru_raise_trap;
+        mispredict_redirect = alu_complete && branch_mispredict;
+        csr_redirect_request = csru_complete && csru_raise_trap;
 
-        control_hazard   = alu_redirect || csr_redirect;
-        backend_redirect = csr_redirect;
+        recovery_redirect_valid   = mispredict_redirect || csr_redirect_request;
+        csr_redirect_valid = csr_redirect_request;
 
         rob_rollback_start = rob_rollback_request;
-        rob_rollback_tag   = rob_rollback_request_tag;
+        rob_rollback_idx   = rob_rollback_request_idx;
 
-        control_hazard_pc_next = if csr_redirect ? csru_trap_vector : alu_recovery_pc;
+        recovery_redirect_pc = if csr_redirect_request ? csru_trap_vector : branch_actual_next_pc;
     }
 
     always_ff {
         if_reset {
             rob_rollback_request      = 0;
-            rob_rollback_request_tag  = 0;
-            rob_rollback_request_head = 0;
+            rob_rollback_request_idx  = 0;
+            rob_rollback_request_head_idx = 0;
             rob_rollback_request_pc   = 0;
         } else {
-            rob_rollback_request = alu_redirect;
+            rob_rollback_request = mispredict_redirect;
 
-            if alu_redirect {
-                rob_rollback_request_tag  = alu_rdata.rob_tag;
-                rob_rollback_request_head = rob_head_tag;
-                rob_rollback_request_pc   = alu_recovery_pc;
+            if mispredict_redirect {
+                rob_rollback_request_idx  = alu_issue_data.rob_idx;
+                rob_rollback_request_head_idx = rob_head_idx;
+                rob_rollback_request_pc   = branch_actual_next_pc;
             }
         }
     }
@@ -831,31 +831,31 @@ module core (
     }
 
     // rdを書き換えた命令のCommitで、上書き前の物理レジスタを解放する
-    let rob_commit_releases_preg: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.rd_areg != 0
+    let commit_free_stale_pdst: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.ldst != 0
         && !rob_commit_data.raise_trap;
 
-    // serial_pending := 制御結果がまだ確定していない命令が存在する
+    // serializing_inst_pending := 制御結果がまだ確定していない命令が存在する
     always_ff {
         if_reset {
-            serial_pending = 0;
-        } else if control_hazard {
-            serial_pending = 0;
+            serializing_inst_pending = 0;
+        } else if recovery_redirect_valid {
+            serializing_inst_pending = 0;
         } else if (alu_complete && alu_is_fence_i) || csru_complete {
-            serial_pending = 0;
-        } else if ids_fire && ids_is_serial {
-            serial_pending = 1;
+            serializing_inst_pending = 0;
+        } else if dispatch_fire && ids_is_serial {
+            serializing_inst_pending = 1;
         }
     }
-    // branch_pending := 分岐結果がまだ確定していない命令が存在する
+    // unresolved_branch := 分岐結果がまだ確定していない命令が存在する
     always_ff {
         if_reset {
-            branch_pending = 0;
-        } else if control_hazard {
-            branch_pending = 0;
-        } else if alu_complete && (alu_is_jalr || inst_is_br(alu_rdata.ctrl)) {
-            branch_pending = 0;
-        } else if ids_fire && ids_is_spec_branch {
-            branch_pending = 1;
+            unresolved_branch = 0;
+        } else if recovery_redirect_valid {
+            unresolved_branch = 0;
+        } else if alu_complete && (alu_is_jalr || inst_is_br(alu_issue_data.ctrl)) {
+            unresolved_branch = 0;
+        } else if dispatch_fire && ids_is_spec_branch {
+            unresolved_branch = 1;
         }
     }
 
@@ -864,11 +864,11 @@ module core (
         rob_commit_ready = !rob_rollback_busy && !rob_rollback_start;
 
         // Free Listはrollback優先
-        flist_wvalid = rob_rollback_restores_rd || rob_commit_releases_preg;
+        flist_wvalid = rob_rollback_restores_rd || commit_free_stale_pdst;
         if rob_rollback_restores_rd {
-            flist_wdata = rob_rollback_data.rd_preg;
+            flist_wdata = rob_rollback_data.pdst;
         } else {
-            flist_wdata = rob_commit_data.old_preg;
+            flist_wdata = rob_commit_data.stale_pdst;
         }
 
         rob_rollback_ready = 1;
@@ -886,27 +886,27 @@ module core (
             } else {
                 // Each line records only information available at this point.
                 // test/konata.py assigns dynamic instruction IDs and resolves flushes.
-                if ids_fire {
+                if dispatch_fire {
                     $display("K\t%0d\tX\t%h\t%h\t%b", trace_cycle, ids_pc, ids_inst_bits, ids_ctrl.itype);
                 }
                 if rob_allocate_valid && rob_allocate_ready {
                     $display(
                         "K\t%0d\tA\t%0d\t%h\t%h\t%b",
                         trace_cycle,
-                        rob_allocate_tag,
+                        rob_allocate_idx,
                         ids_pc,
                         ids_inst_bits,
                         ids_is_load || ids_is_store,
                     );
                 }
                 if alu_complete {
-                    $display("K\t%0d\tC\t%0d\t%h\t%h", trace_cycle, alu_rdata.rob_tag, alu_rdata.addr, alu_rdata.bits);
+                    $display("K\t%0d\tC\t%0d\t%h\t%h", trace_cycle, alu_issue_data.rob_idx, alu_issue_data.addr, alu_issue_data.bits);
                 }
                 if loadu_complete || storeu_complete {
                     $display(
                         "K\t%0d\tC\t%0d\t%h\t%h",
                         trace_cycle,
-                        memu_active_entry.rob_tag,
+                        memu_active_entry.rob_idx,
                         memu_active_entry.addr,
                         memu_active_entry.bits,
                     );
@@ -915,7 +915,7 @@ module core (
                     $display(
                         "K\t%0d\tC\t%0d\t%h\t%h",
                         trace_cycle,
-                        mdu_active_entry.rob_tag,
+                        mdu_active_entry.rob_idx,
                         mdu_active_entry.addr,
                         mdu_active_entry.bits,
                     );
@@ -924,7 +924,7 @@ module core (
                     $display(
                         "K\t%0d\tC\t%0d\t%h\t%h",
                         trace_cycle,
-                        csru_active_entry.rob_tag,
+                        csru_active_entry.rob_idx,
                         csru_active_entry.addr,
                         csru_active_entry.bits,
                     );
@@ -934,30 +934,30 @@ module core (
                     $display(
                         "K\t%0d\tW\t%0d\t%h\t%h",
                         trace_cycle,
-                        rob_head_tag,
+                        rob_head_idx,
                         rob_commit_data.addr,
                         rob_commit_data.bits,
                     );
                 }
-                if backend_redirect {
+                if csr_redirect_valid {
                     $display(
                         "K\t%0d\tR\tBACKEND\t%h\t%h\t%h",
                         trace_cycle,
-                        csru_rdata.addr,
-                        csru_rdata.bits,
-                        control_hazard_pc_next,
+                        csr_issue_data.addr,
+                        csr_issue_data.bits,
+                        recovery_redirect_pc,
                     );
-                } else if control_hazard {
+                } else if recovery_redirect_valid {
                     $display(
                         "K\t%0d\tR\tCTRL\t%h\t%h\t%h\t%0d\t%0d",
                         trace_cycle,
-                        alu_rdata.addr,
-                        alu_rdata.bits,
-                        control_hazard_pc_next,
-                        alu_rdata.rob_tag,
-                        rob_head_tag,
+                        alu_issue_data.addr,
+                        alu_issue_data.bits,
+                        recovery_redirect_pc,
+                        alu_issue_data.rob_idx,
+                        rob_head_idx,
                     );
-                } else if prediction_redirect {
+                } else if pred_redirect_valid {
                     $display("K\t%0d\tR\tPRED\t%h\t%h\t%h", trace_cycle, ids_pc, ids_inst_bits, ids_pred_target);
                 }
                 trace_cycle += 1;
@@ -975,9 +975,9 @@ module core (
         predict_taken: bimodal_pred_taken,
         predict_valid: bimodal_pred_valid,
 
-        update_valid: alu_rvalid && alu_rready && inst_is_br(alu_rdata.ctrl),
-        update_pc   : alu_rdata.addr                                        ,
-        update_taken: alu_br_take                                           ,
+        update_valid: alu_issue_valid && alu_issue_ready && inst_is_br(alu_issue_data.ctrl),
+        update_pc   : alu_issue_data.addr                                        ,
+        update_taken: branch_taken                                           ,
     );
 
     inst btb: branch_target_buffer (
@@ -988,217 +988,217 @@ module core (
         predict_hit   : btb_hit   ,
         predict_target: btb_target,
 
-        update_valid : alu_rvalid && alu_rready && alu_is_jalr,
-        update_pc    : alu_rdata.addr                         ,
+        update_valid : alu_issue_valid && alu_issue_ready && alu_is_jalr,
+        update_pc    : alu_issue_data.addr                         ,
         update_target: alu_jalr_target                        ,
     );
 
-    ///////////////////////////////// FIFO /////////////////////////////////
+    ///////////////////////////////// Issue Queues /////////////////////////////////
 
-    inst aluq: issue_queue #(
+    inst alu_iq: issue_queue #(
         ENTRY_COUNT: 8,
         INDEX_WIDTH: 3,
     ) (
         clk                    ,
         rst                    ,
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         squash     : rob_rollback_request     ,
-        squash_head: rob_rollback_request_head,
-        squash_tag : rob_rollback_request_tag ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
 
-        wvalid   : alu_wvalid        ,
-        wready   : alu_wready        ,
-        wdata    : alu_wdata         ,
-        wrs1ready: dispatch_wrs1ready,
-        wrs2ready: dispatch_wrs2ready,
+        dispatch_valid   : alu_dispatch_valid        ,
+        dispatch_ready   : alu_dispatch_ready        ,
+        dispatch_data    : alu_dispatch_data         ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
 
         wakeup0_valid: alu_write_valid  ,
-        wakeup0_preg : alu_write_addr   ,
+        wakeup0_pdst : alu_write_addr   ,
         wakeup1_valid: loadu_write_valid,
-        wakeup1_preg : loadu_write_addr ,
+        wakeup1_pdst : loadu_write_addr ,
         wakeup2_valid: mdu_write_valid  ,
-        wakeup2_preg : mdu_write_addr   ,
+        wakeup2_pdst : mdu_write_addr   ,
         wakeup3_valid: csru_write_valid ,
-        wakeup3_preg : csru_write_addr  ,
+        wakeup3_pdst : csru_write_addr  ,
 
-        rvalid: alu_rvalid,
-        rready: alu_rready,
-        rdata : alu_rdata ,
+        issue_valid: alu_issue_valid,
+        issue_ready: alu_issue_ready,
+        issue_data : alu_issue_data ,
 
         oldest_valid: alu_oldest_valid,
         oldest_data : alu_oldest_data ,
     );
 
     // Load用Issue Queue。実行済みアクセスをCommitまで保持するLQではない。
-    inst load_issueq: issue_queue (
+    inst load_iq: issue_queue (
         clk                    ,
         rst                    ,
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         squash     : rob_rollback_request     ,
-        squash_head: rob_rollback_request_head,
-        squash_tag : rob_rollback_request_tag ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
 
-        wvalid   : loadu_wvalid      ,
-        wready   : loadu_wready      ,
-        wdata    : loadu_wdata       ,
-        wrs1ready: dispatch_wrs1ready,
-        wrs2ready: dispatch_wrs2ready,
+        dispatch_valid   : load_dispatch_valid      ,
+        dispatch_ready   : load_dispatch_ready      ,
+        dispatch_data    : load_dispatch_data       ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
 
         wakeup0_valid: alu_write_valid  ,
-        wakeup0_preg : alu_write_addr   ,
+        wakeup0_pdst : alu_write_addr   ,
         wakeup1_valid: loadu_write_valid,
-        wakeup1_preg : loadu_write_addr ,
+        wakeup1_pdst : loadu_write_addr ,
         wakeup2_valid: mdu_write_valid  ,
-        wakeup2_preg : mdu_write_addr   ,
+        wakeup2_pdst : mdu_write_addr   ,
         wakeup3_valid: csru_write_valid ,
-        wakeup3_preg : csru_write_addr  ,
+        wakeup3_pdst : csru_write_addr  ,
 
-        rvalid: loadu_rvalid,
-        rready: loadu_rready,
-        rdata : loadu_rdata ,
+        issue_valid: load_issue_valid,
+        issue_ready: load_issue_ready,
+        issue_data : load_issue_data ,
 
         oldest_valid: loadu_oldest_valid,
         oldest_data : loadu_oldest_data ,
     );
 
     // Store/AMO用Issue Queue。アドレス・データを保持するSQ/store bufferではない。
-    inst store_issueq: issue_queue (
+    inst store_iq: issue_queue (
         clk                    ,
         rst                    ,
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         squash     : rob_rollback_request     ,
-        squash_head: rob_rollback_request_head,
-        squash_tag : rob_rollback_request_tag ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
 
-        wvalid   : storeu_wvalid     ,
-        wready   : storeu_wready     ,
-        wdata    : storeu_wdata      ,
-        wrs1ready: dispatch_wrs1ready,
-        wrs2ready: dispatch_wrs2ready,
+        dispatch_valid   : store_dispatch_valid     ,
+        dispatch_ready   : store_dispatch_ready     ,
+        dispatch_data    : store_dispatch_data      ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
 
         wakeup0_valid: alu_write_valid  ,
-        wakeup0_preg : alu_write_addr   ,
+        wakeup0_pdst : alu_write_addr   ,
         wakeup1_valid: loadu_write_valid,
-        wakeup1_preg : loadu_write_addr ,
+        wakeup1_pdst : loadu_write_addr ,
         wakeup2_valid: mdu_write_valid  ,
-        wakeup2_preg : mdu_write_addr   ,
+        wakeup2_pdst : mdu_write_addr   ,
         wakeup3_valid: csru_write_valid ,
-        wakeup3_preg : csru_write_addr  ,
+        wakeup3_pdst : csru_write_addr  ,
 
-        rvalid: storeu_rvalid,
-        rready: storeu_rready,
-        rdata : storeu_rdata ,
+        issue_valid: store_issue_valid,
+        issue_ready: store_issue_ready,
+        issue_data : store_issue_data ,
 
         oldest_valid: storeu_oldest_valid,
         oldest_data : storeu_oldest_data ,
     );
 
-    inst muldivq: issue_queue #(
+    inst mdu_iq: issue_queue #(
         ENTRY_COUNT: 8,
         INDEX_WIDTH: 3,
     ) (
         clk                    ,
         rst                    ,
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         squash     : rob_rollback_request     ,
-        squash_head: rob_rollback_request_head,
-        squash_tag : rob_rollback_request_tag ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
 
-        wvalid   : mdu_wvalid        ,
-        wready   : mdu_wready        ,
-        wdata    : mdu_wdata         ,
-        wrs1ready: dispatch_wrs1ready,
-        wrs2ready: dispatch_wrs2ready,
+        dispatch_valid   : mdu_dispatch_valid        ,
+        dispatch_ready   : mdu_dispatch_ready        ,
+        dispatch_data    : mdu_dispatch_data         ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
 
         wakeup0_valid: alu_write_valid  ,
-        wakeup0_preg : alu_write_addr   ,
+        wakeup0_pdst : alu_write_addr   ,
         wakeup1_valid: loadu_write_valid,
-        wakeup1_preg : loadu_write_addr ,
+        wakeup1_pdst : loadu_write_addr ,
         wakeup2_valid: mdu_write_valid  ,
-        wakeup2_preg : mdu_write_addr   ,
+        wakeup2_pdst : mdu_write_addr   ,
         wakeup3_valid: csru_write_valid ,
-        wakeup3_preg : csru_write_addr  ,
+        wakeup3_pdst : csru_write_addr  ,
 
-        rvalid: mdu_rvalid,
-        rready: mdu_rready,
-        rdata : mdu_rdata ,
+        issue_valid: mdu_issue_valid,
+        issue_ready: mdu_issue_ready,
+        issue_data : mdu_issue_data ,
 
         oldest_valid: mdu_oldest_valid,
         oldest_data : mdu_oldest_data ,
     );
 
-    inst csrq: issue_queue (
+    inst csr_iq: issue_queue (
         clk                    ,
         rst                    ,
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         squash     : rob_rollback_request     ,
-        squash_head: rob_rollback_request_head,
-        squash_tag : rob_rollback_request_tag ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
 
-        wvalid   : csru_wvalid       ,
-        wready   : csru_wready       ,
-        wdata    : csru_wdata        ,
-        wrs1ready: dispatch_wrs1ready,
-        wrs2ready: dispatch_wrs2ready,
+        dispatch_valid   : csr_dispatch_valid       ,
+        dispatch_ready   : csr_dispatch_ready       ,
+        dispatch_data    : csr_dispatch_data        ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
 
         wakeup0_valid: alu_write_valid  ,
-        wakeup0_preg : alu_write_addr   ,
+        wakeup0_pdst : alu_write_addr   ,
         wakeup1_valid: loadu_write_valid,
-        wakeup1_preg : loadu_write_addr ,
+        wakeup1_pdst : loadu_write_addr ,
         wakeup2_valid: mdu_write_valid  ,
-        wakeup2_preg : mdu_write_addr   ,
+        wakeup2_pdst : mdu_write_addr   ,
         wakeup3_valid: csru_write_valid ,
-        wakeup3_preg : csru_write_addr  ,
+        wakeup3_pdst : csru_write_addr  ,
 
-        rready: csru_rready,
-        rvalid: csru_rvalid,
-        rdata : csru_rdata ,
+        issue_ready: csr_issue_ready,
+        issue_valid: csr_issue_valid,
+        issue_data : csr_issue_data ,
 
         oldest_valid: csru_oldest_valid,
         oldest_data : csru_oldest_data ,
     );
 
     inst rob: reorder_buffer #(
-        DATA_TYPE: rob_entry_type,
-        WIDTH    : ROB_WIDTH     ,
+        DATA_TYPE: RobEntry,
+        WIDTH    : ROB_INDEX_WIDTH     ,
     ) (
         clk  ,
         rst  ,
         // トラップはROB先頭で受理する。全破棄時のRMT/Free List復元は未実装。
-        flush: backend_redirect,
+        flush: csr_redirect_valid,
 
         allocate_valid: rob_allocate_valid,
         allocate_ready: rob_allocate_ready,
         allocate_done : rob_allocate_done ,
         allocate_data : rob_allocate_data ,
-        allocate_tag  : rob_allocate_tag  ,
+        allocate_idx  : rob_allocate_idx  ,
 
         complete0_valid: alu_complete     ,
-        complete0_tag  : alu_rdata.rob_tag,
+        complete0_idx  : alu_issue_data.rob_idx,
 
         complete1_valid: loadu_complete || storeu_complete,
-        complete1_tag  : memu_active_entry.rob_tag        ,
+        complete1_idx  : memu_active_entry.rob_idx        ,
 
         complete2_valid: mdu_complete            ,
-        complete2_tag  : mdu_active_entry.rob_tag,
+        complete2_idx  : mdu_active_entry.rob_idx,
 
         complete3_valid: csru_complete            ,
-        complete3_tag  : csru_active_entry.rob_tag,
+        complete3_idx  : csru_active_entry.rob_idx,
 
         commit_valid: rob_commit_valid,
         commit_ready: rob_commit_ready,
         commit_data : rob_commit_data ,
 
         head_valid: rob_head_valid,
-        head_tag  : rob_head_tag  ,
+        head_idx  : rob_head_idx  ,
 
         rollback_start: rob_rollback_start,
-        rollback_tag  : rob_rollback_tag  ,
+        rollback_idx  : rob_rollback_idx  ,
         rollback_valid: rob_rollback_valid,
         rollback_ready: rob_rollback_ready,
         rollback_data : rob_rollback_data ,
