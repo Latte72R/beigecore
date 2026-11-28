@@ -13,24 +13,24 @@ module reorder_buffer #(
     allocate_ready: output logic           ,
     allocate_done : input  logic           ,
     allocate_data : input  DATA_TYPE       ,
-    allocate_tag  : output logic    <WIDTH>,
+    allocate_idx  : output logic    <WIDTH>,
 
     // 実行結果を埋める (complete)
     // ALU
     complete0_valid: input logic       ,
-    complete0_tag  : input logic<WIDTH>,
+    complete0_idx  : input logic<WIDTH>,
 
     // MEMU
     complete1_valid: input logic       ,
-    complete1_tag  : input logic<WIDTH>,
+    complete1_idx  : input logic<WIDTH>,
 
     // MDU
     complete2_valid: input logic       ,
-    complete2_tag  : input logic<WIDTH>,
+    complete2_idx  : input logic<WIDTH>,
 
     // CSRU
     complete3_valid: input logic       ,
-    complete3_tag  : input logic<WIDTH>,
+    complete3_idx  : input logic<WIDTH>,
 
     // 先頭の実行完了済み命令をプログラム順に確定する (Commit)
     commit_valid: output logic    ,
@@ -39,11 +39,11 @@ module reorder_buffer #(
 
     // head の情報（Storeの先頭判定につかう）
     head_valid: output logic       ,
-    head_tag  : output logic<WIDTH>,
+    head_idx  : output logic<WIDTH>,
 
-    // rollback_tagより若いentryをyoungestから順に取り除く
+    // rollback_idxより若いentryをyoungestから順に取り除く
     rollback_start: input logic       ,
-    rollback_tag  : input logic<WIDTH>,
+    rollback_idx  : input logic<WIDTH>,
 
     rollback_valid: output logic    , // rollback_dataが有効
     rollback_ready: input  logic    , // core側がRAT/Free Listを復元可能
@@ -63,8 +63,8 @@ module reorder_buffer #(
 
         // ROB末尾からrollback境界へ向かって走査する現在位置
         var rollback_cursor: Ptr;
-        // rollback_tag自身は残すため最後に破棄するのはその次のentry
-        let rollback_stop_tag: Ptr = rollback_tag + 1 as Ptr;
+        // rollback_idx自身は残すため最後に破棄するのはその次のentry
+        let rollback_stop_idx: Ptr = rollback_idx + 1 as Ptr;
         // 開始cycleを含めallocateとcommitを停止する
         let rollback_active: logic = rollback_start || rollback_busy;
 
@@ -77,13 +77,13 @@ module reorder_buffer #(
 
         always_comb {
             head_valid = head != tail;
-            head_tag   = head;
+            head_idx   = head;
 
             commit_valid = !rollback_active && head_valid && completed[head];
             commit_data  = mem[head];
 
             allocate_ready = !rollback_active && (!full || commit_fire);
-            allocate_tag   = tail;
+            allocate_idx   = tail;
 
             rollback_valid = rollback_busy;
             rollback_data  = mem[rollback_cursor];
@@ -107,16 +107,16 @@ module reorder_buffer #(
                 } else {
                     // completion更新はrollback開始cycleでも受理する
                     if complete0_valid {
-                        completed[complete0_tag] = 1;
+                        completed[complete0_idx] = 1;
                     }
                     if complete1_valid {
-                        completed[complete1_tag] = 1;
+                        completed[complete1_idx] = 1;
                     }
                     if complete2_valid {
-                        completed[complete2_tag] = 1;
+                        completed[complete2_idx] = 1;
                     }
                     if complete3_valid {
-                        completed[complete3_tag] = 1;
+                        completed[complete3_idx] = 1;
                     }
                     if commit_fire {
                         completed[head] = 0;
@@ -125,7 +125,7 @@ module reorder_buffer #(
 
                     if rollback_start {
                         // tailは次の空きslotなので、youngestはtail-1
-                        if tail != rollback_stop_tag {
+                        if tail != rollback_stop_idx {
                             rollback_cursor = tail - 1;
                             rollback_busy   = 1;
                         } else {
@@ -138,7 +138,7 @@ module reorder_buffer #(
                             completed[rollback_cursor] = 0;
                             tail                       = rollback_cursor;
 
-                            if rollback_cursor == rollback_stop_tag {
+                            if rollback_cursor == rollback_stop_idx {
                                 rollback_busy = 0;
                             } else {
                                 rollback_cursor = rollback_cursor - 1;
