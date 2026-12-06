@@ -9,115 +9,77 @@ module core (
     led     : output  UIntX               ,
     aclint  : modport aclint_if::slave    ,
 ) {
-    struct exq_type {
-        addr       : Addr         ,
-        bits       : Inst         ,
-        ctrl       : InstCtrl     ,
-        imm        : UIntX        ,
-        expt       : ExceptionInfo,
-        pred_taken : logic        ,
-        pred_target: Addr         ,
-    }
-
-    struct memq_type {
-        rob_tag    : RobTag          ,
-        addr       : Addr            ,
-        bits       : Inst            ,
-        ctrl       : InstCtrl        ,
-        imm        : UIntX           ,
-        expt       : ExceptionInfo   ,
-        alu_result : UIntX           ,
-        rs1_addr   : logic        <5>,
-        rs1_data   : UIntX           ,
-        rs2_data   : UIntX           ,
-        br_taken   : logic           ,
-        jump_addr  : Addr            ,
-        pred_taken : logic           ,
-        pred_target: Addr            ,
-    }
-
-    struct rob_entry_type {
-        addr      : Addr            ,
-        bits      : Inst            ,
-        ctrl      : InstCtrl        ,
-        rd_addr   : logic        <5>,
-        result    : UIntX           ,
-        expt      : ExceptionInfo   ,
-        raise_trap: logic           ,
-    }
-
-    // ID -> EXのFIFO
-    var exq_wready: logic   ;
-    var exq_wvalid: logic   ;
-    var exq_wdata : exq_type;
-    var exq_rready: logic   ;
-    var exq_rvalid: logic   ;
-    var exq_rdata : exq_type;
-
-    // EX -> MEMのFIFO
-    var memq_wready: logic    ;
-    var memq_wvalid: logic    ;
-    var memq_wdata : memq_type;
-    var memq_rready: logic    ;
-    var memq_rvalid: logic    ;
-    var memq_rdata : memq_type;
-
-    // (EX, MEM) -> WB の Reorder Buffer
+    // Dispatch時に確保し、実行完了後にプログラム順でCommitするReorder Buffer
     var rob_allocate_valid: logic         ;
     var rob_allocate_ready: logic         ;
     var rob_allocate_done : logic         ;
-    var rob_allocate_data : rob_entry_type;
-    var rob_allocate_tag  : RobTag        ;
-
-    var rob_complete_valid: logic         ;
-    var rob_complete_tag  : RobTag        ;
-    var rob_complete_data : rob_entry_type;
+    var rob_allocate_data : RobEntry;
+    var rob_allocate_idx  : RobIndex        ;
 
     var rob_commit_valid: logic         ;
     var rob_commit_ready: logic         ;
-    var rob_commit_data : rob_entry_type;
+    var rob_commit_data : RobEntry;
 
     var rob_head_valid: logic ;
-    var rob_head_tag  : RobTag;
+    var rob_head_idx  : RobIndex;
 
-    var rob_query1_tag : RobTag        ;
-    var rob_query1_done: logic         ;
-    var rob_query1_data: rob_entry_type;
-    var rob_query2_tag : RobTag        ;
-    var rob_query2_done: logic         ;
-    var rob_query2_data: rob_entry_type;
+    var rob_rollback_start: logic         ;
+    var rob_rollback_idx  : RobIndex        ;
+    var rob_rollback_valid: logic         ;
+    var rob_rollback_ready: logic         ;
+    var rob_rollback_data : RobEntry;
+    var rob_rollback_busy : logic         ;
 
-    ///////////////////////////////// IF Stage /////////////////////////////////
+    var rob_rollback_request     : logic ;
+    var rob_rollback_request_idx : RobIndex;
+    var rob_rollback_request_head_idx: RobIndex;
+    var rob_rollback_request_pc  : Addr  ;
 
-    var control_hazard        : logic;
-    var control_hazard_pc_next: Addr ;
+    let rob_rollback_fire       : logic = rob_rollback_valid && rob_rollback_ready;
+    let rob_rollback_restores_rd: logic = rob_rollback_fire && rob_rollback_data.ctrl.rwb_en
+        && (rob_rollback_data.ldst != 0);
 
-    var exs_is_jalr      : logic;
-    var exs_actual_target: Addr ;
 
-    var prediction_redirect: logic;
-    var ids_imm            : UIntX;
-    var ids_pred_target    : Addr ;
+    ///////////////////////////////// Frontend Redirect /////////////////////////////////
 
-    let frontend_redirect: logic = control_hazard || prediction_redirect;
+    var recovery_redirect_valid        : logic;
+    var recovery_redirect_pc: Addr ;
+    var fencei_redirect       : logic;
+    var csr_redirect_valid      : logic;
+    var mispredict_redirect          : logic;
+    var csr_redirect_request          : logic;
+
+    var pred_redirect_valid : logic;
+    var prediction_fetch_now: logic;
+    var ids_imm             : UIntX;
+    var ids_pred_target     : Addr ;
+
+    let frontend_redirect: logic = recovery_redirect_valid || fencei_redirect || pred_redirect_valid;
+    var alu_next_pc      : Addr ;
     always_comb {
         i_membus.is_redirect = frontend_redirect;
+        // 予測fetch要求はEX段の訂正redirectから組合せ的に独立させる
+        // 両者が同時ならこの要求は捨てて次サイクルに訂正先を要求する
+        i_membus.redirect_fetch_now = prediction_fetch_now;
+        i_membus.redirect_fetch_pc  = ids_pred_target;
 
-        if control_hazard {
-            i_membus.next_pc = control_hazard_pc_next;
+        if recovery_redirect_valid {
+            i_membus.next_pc = recovery_redirect_pc;
+        } else if fencei_redirect {
+            i_membus.next_pc = alu_next_pc;
         } else {
             i_membus.next_pc = ids_pred_target;
         }
     }
 
-    ///////////////////////////////// ID Stage /////////////////////////////////
+    ///////////////////////////////// Decode / Rename / Dispatch /////////////////////////////////
 
-    let ids_valid     = i_membus.rvalid;
     let ids_inst_bits = i_membus.rdata;
 
-    let ids_fire      : logic    = !control_hazard && i_membus.rvalid && i_membus.rready;
-    var ids_inst_valid: logic   ;
-    var ids_ctrl      : InstCtrl;
+    let dispatch_fire      : logic         = i_membus.rvalid && i_membus.rready;
+    var ids_inst_valid: logic        ;
+    var ids_ctrl      : InstCtrl     ;
+    var ids_expt      : ExceptionInfo;
 
     var bimodal_pred_taken: logic;
     var bimodal_pred_valid: logic;
@@ -135,9 +97,11 @@ module core (
         && (ids_is_jal || (ids_is_jalr && btb_hit) || (inst_is_br(ids_ctrl) && ids_branch_pred_taken));
 
     let ids_pc: Addr = i_membus.raddr;
+
     always_comb {
-        prediction_redirect = !control_hazard && ids_fire && ids_pred_taken;
-        ids_pred_target     = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
+        pred_redirect_valid  = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
+        prediction_fetch_now = dispatch_fire && ids_pred_taken;
+        ids_pred_target      = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
     }
 
     inst decoder: inst_decoder (
@@ -148,619 +112,766 @@ module core (
         imm   : ids_imm        ,
     );
 
+    var flist_rready: logic  ;
+    var flist_rvalid: logic  ;
+    var flist_rdata : PhysReg;
+    var flist_wready: logic  ;
+    var flist_wvalid: logic  ;
+    var flist_wdata : PhysReg;
+
+    let ids_uses_rs1: logic = case ids_ctrl.itype {
+        InstType::R: 1,
+        InstType::I: if ids_ctrl.is_csr ? ids_ctrl.funct3[1:0] != 0 && !ids_ctrl.funct3[2] : 1,
+        InstType::S: 1,
+        InstType::B: 1,
+        default    : 0,
+    };
+
+    let ids_uses_rs2: logic = case ids_ctrl.itype {
+        InstType::R: 1,
+        InstType::S: 1,
+        InstType::B: 1,
+        default    : 0,
+    };
+
+    let ids_ldst   : ArchReg = ids_inst_bits[11:7];
+    let ids_lrs1  : ArchReg = ids_inst_bits[19:15];
+    let ids_lrs2  : ArchReg = ids_inst_bits[24:20];
+    let ids_writes_rd : logic   = ids_ctrl.rwb_en && ids_ldst != 0;
+    let rename_ready: logic   = !ids_writes_rd || flist_rvalid;
+
+    var rmt_read1_data : PhysReg;
+    var rmt_read2_data : PhysReg;
+    var rmt_read1_addr : ArchReg;
+    var rmt_read2_addr : ArchReg;
+    var rmt_write_old  : PhysReg;
+    var rmt_write_valid: logic  ;
+    var rmt_write_addr : ArchReg;
+    var rmt_write_data : PhysReg;
+
+    var rmt_flush: logic;
+
+    let rename_pdst: PhysReg = flist_rdata;
+    let rename_stale_pdst: PhysReg = rmt_write_old;
+
+    let rename_dst_fire: logic = dispatch_fire && ids_writes_rd;
+
+    always_comb {
+        flist_rready = rename_dst_fire;
+
+        rmt_read1_addr = ids_lrs1;
+        rmt_read2_addr = ids_lrs2;
+
+        // RMT writeはrollback優先
+        rmt_write_valid = rob_rollback_restores_rd || rename_dst_fire;
+        if rob_rollback_restores_rd {
+            rmt_write_addr = rob_rollback_data.ldst;
+            rmt_write_data = rob_rollback_data.stale_pdst;
+        } else {
+            rmt_write_addr = ids_ldst;
+            rmt_write_data = rename_pdst;
+        }
+
+        rmt_flush = csr_redirect_valid;
+    }
+
     var csru_priv_mode: PrivMode;
 
+    var busy_table: logic [PREG_COUNT];
+
+    var alu_read1_addr   : PhysReg;
+    var alu_read1_data   : UIntX  ;
+    var alu_read2_addr   : PhysReg;
+    var alu_read2_data   : UIntX  ;
+    var loadu_read_addr  : PhysReg;
+    var loadu_read_data  : UIntX  ;
+    var storeu_read1_addr: PhysReg;
+    var storeu_read1_data: UIntX  ;
+    var storeu_read2_addr: PhysReg;
+    var storeu_read2_data: UIntX  ;
+    var mdu_read1_addr   : PhysReg;
+    var mdu_read1_data   : UIntX  ;
+    var mdu_read2_addr   : PhysReg;
+    var mdu_read2_data   : UIntX  ;
+    var csru_read_addr   : PhysReg;
+    var csru_read_data   : UIntX  ;
+
+    var alu_write_valid  : logic  ;
+    var alu_write_addr   : PhysReg;
+    var alu_write_data   : UIntX  ;
+    var loadu_write_valid: logic  ;
+    var loadu_write_addr : PhysReg;
+    var loadu_write_data : UIntX  ;
+    var mdu_write_valid  : logic  ;
+    var mdu_write_addr   : PhysReg;
+    var mdu_write_data   : UIntX  ;
+    var csru_write_valid : logic  ;
+    var csru_write_addr  : PhysReg;
+    var csru_write_data  : UIntX  ;
+
+    var alu_oldest_valid   : logic   ;
+    var alu_oldest_data    : RenamedInstruction;
+    var loadu_oldest_valid : logic   ;
+    var loadu_oldest_data  : RenamedInstruction;
+    var storeu_oldest_valid: logic   ;
+    var storeu_oldest_data : RenamedInstruction;
+    var mdu_oldest_valid   : logic   ;
+    var mdu_oldest_data    : RenamedInstruction;
+    var csru_oldest_valid  : logic   ;
+    var csru_oldest_data   : RenamedInstruction;
+
+    var alu_dispatch_ready  : logic   ;
+    var alu_dispatch_valid  : logic   ;
+    var alu_issue_ready  : logic   ;
+    var alu_issue_valid  : logic   ;
+    var alu_dispatch_data   : RenamedInstruction;
+    var alu_issue_data   : RenamedInstruction;
+    var alu_issue_fire   : logic   ;
+    var alu_complete: logic   ;
+
+    var load_dispatch_ready  : logic   ;
+    var load_dispatch_valid  : logic   ;
+    var load_issue_ready  : logic   ;
+    var load_issue_valid  : logic   ;
+    var load_dispatch_data   : RenamedInstruction;
+    var load_issue_data   : RenamedInstruction;
+    var load_issue_fire   : logic   ;
+    var loadu_complete: logic   ;
+
+    var store_dispatch_ready  : logic   ;
+    var store_dispatch_valid  : logic   ;
+    var store_issue_ready  : logic   ;
+    var store_issue_valid  : logic   ;
+    var store_dispatch_data   : RenamedInstruction;
+    var store_issue_data   : RenamedInstruction;
+    var store_issue_fire   : logic   ;
+    var storeu_complete: logic   ;
+
+    var memu_active        : logic   ;
+    var memu_active_is_load: logic   ;
+    var memu_active_entry  : RenamedInstruction;
+    var memu_active_addr   : Addr    ;
+    var memu_active_rs2    : UIntX   ;
+
+    var memu_input_ctrl   : InstCtrl;
+    var memu_input_addr   : Addr    ;
+    var memu_input_rs2    : UIntX   ;
+    var memu_result       : UIntX   ;
+    var memu_stall        : logic   ;
+    var memu_complete     : logic   ;
+    var memu_done         : logic   ;
+    var memu_response_done: logic   ;
+    var memu_killed       : logic   ;
+
+    var mdu_dispatch_ready       : logic   ;
+    var mdu_dispatch_valid       : logic   ;
+    var mdu_issue_ready       : logic   ;
+    var mdu_issue_valid       : logic   ;
+    var mdu_dispatch_data        : RenamedInstruction;
+    var mdu_issue_data        : RenamedInstruction;
+    var mdu_issue_fire        : logic   ;
+    var mdu_complete     : logic   ;
+    var mdu_active_entry : RenamedInstruction;
+    var mdu_response_done: logic   ;
+    var mdu_killed       : logic   ;
+
+    var csr_dispatch_ready  : logic   ;
+    var csr_dispatch_valid  : logic   ;
+    var csr_issue_ready  : logic   ;
+    var csr_issue_valid  : logic   ;
+    var csr_dispatch_data   : RenamedInstruction;
+    var csr_issue_data   : RenamedInstruction;
+    var csr_issue_fire   : logic   ;
+    var csru_complete: logic   ;
+
+    var csru_active         : logic   ;
+    var csru_active_entry   : RenamedInstruction;
+    var csru_active_rs1_data: UIntX   ;
+
+    var dispatch_rs1_ready: logic;
+    var dispatch_rs2_ready: logic;
+
+    always_ff {
+        if_reset {
+            for i in 0..PREG_COUNT {
+                busy_table[i] = 0;
+            }
+        } else {
+            // 実行完了を先に反映
+            if alu_write_valid {
+                busy_table[alu_write_addr] = 0;
+            }
+            if loadu_write_valid {
+                busy_table[loadu_write_addr] = 0;
+            }
+            if mdu_write_valid {
+                busy_table[mdu_write_addr] = 0;
+            }
+            if csru_write_valid {
+                busy_table[csru_write_addr] = 0;
+            }
+            if rob_rollback_restores_rd {
+                busy_table[rob_rollback_data.pdst] = 0;
+            }
+
+            // 新規割当
+            if rename_dst_fire {
+                busy_table[rename_pdst] = 1;
+            }
+        }
+    }
+
+    let ids_opcode       : logic<7> = ids_inst_bits[6:0];
+    let ids_pre_is_load  : logic    = ids_opcode == OP_LOAD;
+    let ids_pre_is_store : logic    = ids_opcode == OP_STORE || ids_opcode == OP_AMO;
+    let ids_pre_is_muldiv: logic    = (ids_opcode == OP_OP || ids_opcode == OP_OP_32) && ids_inst_bits[31:25]
+        == 7'b0000001;
+    let ids_pre_is_csr   : logic    = ids_opcode == OP_SYSTEM;
+
+    // dispatch: 命令種別に応じて該当キューに格納
+    let ids_is_csr    : logic = ids_ctrl.is_csr || ids_expt.valid;
+    let ids_is_alu    : logic = !inst_is_memop(ids_ctrl) && !ids_ctrl.is_muldiv && !ids_is_csr;
+    let ids_is_load   : logic = ids_ctrl.is_load;
+    let ids_is_store  : logic = inst_is_store(ids_ctrl);
+    let ids_is_muldiv : logic = ids_ctrl.is_muldiv;
+    let ids_is_fence_i: logic = ids_inst_bits[6:0] == OP_MISC_MEM && ids_inst_bits[14:12] == 3'b001;
+
+    var dispatch_data: RenamedInstruction;
+
+    // 未解決の(csr or fence.i)命令がROB内にある
+    var serializing_inst_pending: logic;
+    // 未解決のbranch命令がROB内にある
+    var unresolved_branch: logic;
+
+    let ids_is_serial     : logic = ids_is_csr || ids_is_fence_i;
+    let ids_is_spec_branch: logic = inst_is_br(ids_ctrl) || ids_is_jalr;
+
     always_comb {
-        // ID -> EX
-        i_membus.rready = exq_wready;
-        exq_wvalid      = i_membus.rvalid;
+        // Dispatch ready: 該当キューが空き + ROB 空き
+        let dispatch_target_ready: logic = switch {
+            ids_pre_is_load  : load_dispatch_ready,
+            ids_pre_is_store : store_dispatch_ready,
+            ids_pre_is_muldiv: mdu_dispatch_ready,
+            ids_pre_is_csr   : csr_dispatch_ready,
+            default          : alu_dispatch_ready,
+        };
+        i_membus.rready = !rob_rollback_busy && !rob_rollback_start && !serializing_inst_pending && rob_allocate_ready
+            && dispatch_target_ready && rename_ready && (!unresolved_branch || !ids_is_spec_branch) && !csr_redirect_request;
 
-        exq_wdata.addr = i_membus.raddr;
-        exq_wdata.bits = i_membus.rdata;
-        exq_wdata.ctrl = ids_ctrl;
-        exq_wdata.imm  = ids_imm;
+        // 該当キューの dispatch_valid / dispatch_data を駆動
+        alu_dispatch_valid    = dispatch_fire && ids_is_alu;
+        load_dispatch_valid  = dispatch_fire && ids_is_load;
+        store_dispatch_valid = dispatch_fire && ids_is_store;
+        mdu_dispatch_valid    = dispatch_fire && ids_is_muldiv;
+        csr_dispatch_valid   = dispatch_fire && ids_is_csr;
 
-        exq_wdata.pred_taken  = ids_pred_taken;
-        exq_wdata.pred_target = ids_pred_target;
+        // dispatch_data を組み立て
+        dispatch_data.addr        = ids_pc;
+        dispatch_data.bits        = ids_inst_bits;
+        dispatch_data.ctrl        = ids_ctrl;
+        dispatch_data.imm         = ids_imm;
+        dispatch_data.expt        = ids_expt;
+        dispatch_data.prs1    = rmt_read1_data;
+        dispatch_data.prs2    = rmt_read2_data;
+        dispatch_data.pdst     = rename_pdst;
+        dispatch_data.stale_pdst    = rename_stale_pdst;
+        dispatch_data.rob_idx     = rob_allocate_idx;
+        dispatch_data.pred_taken  = ids_pred_taken;
+        dispatch_data.pred_target = ids_pred_target;
+        dispatch_data.uses_rs1    = ids_uses_rs1;
+        dispatch_data.uses_rs2    = ids_uses_rs2;
 
+        // issue_queue に今回入れる命令の readyを生成
+        dispatch_rs1_ready = !dispatch_data.uses_rs1 || !busy_table[dispatch_data.prs1]
+            || (alu_write_valid && alu_write_addr == dispatch_data.prs1)
+            || (loadu_write_valid && loadu_write_addr == dispatch_data.prs1)
+            || (mdu_write_valid && mdu_write_addr == dispatch_data.prs1)
+            || (csru_write_valid && csru_write_addr == dispatch_data.prs1);
+        dispatch_rs2_ready = !dispatch_data.uses_rs2 || !busy_table[dispatch_data.prs2]
+            || (alu_write_valid && alu_write_addr == dispatch_data.prs2)
+            || (loadu_write_valid && loadu_write_addr == dispatch_data.prs2)
+            || (mdu_write_valid && mdu_write_addr == dispatch_data.prs2)
+            || (csru_write_valid && csru_write_addr == dispatch_data.prs2);
+
+        // dispatch_data を代入
+        alu_dispatch_data    = dispatch_data;
+        load_dispatch_data  = dispatch_data;
+        store_dispatch_data = dispatch_data;
+        mdu_dispatch_data    = dispatch_data;
+        csr_dispatch_data   = dispatch_data;
+
+        // === ROB allocate (dispatch 時) ===
+        rob_allocate_valid           = dispatch_fire;
+        rob_allocate_done            = 0;
+        rob_allocate_data.addr       = ids_pc;
+        rob_allocate_data.bits       = ids_inst_bits;
+        rob_allocate_data.ctrl       = ids_ctrl;
+        rob_allocate_data.ldst    = ids_ldst;
+        rob_allocate_data.pdst    = rename_pdst;
+        rob_allocate_data.stale_pdst   = rename_stale_pdst;
+        rob_allocate_data.expt       = ids_expt;
+        rob_allocate_data.raise_trap = 0;
+    }
+
+    always_comb {
         // exception
-        exq_wdata.expt = 0;
         if !ids_inst_valid {
-            // illegal instruction
-            exq_wdata.expt.valid = 1;
-            exq_wdata.expt.cause = CsrCause::ILLEGAL_INSTRUCTION;
-            exq_wdata.expt.value = {1'b0 repeat XLEN - ILEN, ids_inst_bits};
+            ids_expt.valid = 1;
+            ids_expt.cause = CsrCause::ILLEGAL_INSTRUCTION;
+            ids_expt.value = {1'b0 repeat XLEN - ILEN, ids_inst_bits};
         } else if ids_inst_bits == 32'h00000073 {
             // ECALL
-            exq_wdata.expt.valid      = 1;
-            exq_wdata.expt.cause      = CsrCause::ENVIRONMENT_CALL_FROM_U_MODE;
-            exq_wdata.expt.cause[1:0] = csru_priv_mode; // adjust mode
-            exq_wdata.expt.value      = 0;
+            ids_expt.valid      = 1;
+            ids_expt.cause      = CsrCause::ENVIRONMENT_CALL_FROM_U_MODE;
+            ids_expt.cause[1:0] = csru_priv_mode;
+            ids_expt.value      = 0;
         } else if ids_inst_bits == 32'h00100073 {
             // EBREAK
-            exq_wdata.expt.valid = 1;
-            exq_wdata.expt.cause = CsrCause::BREAKPOINT;
-            exq_wdata.expt.value = ids_pc;
+            ids_expt.valid = 1;
+            ids_expt.cause = CsrCause::BREAKPOINT;
+            ids_expt.value = ids_pc;
+        } else {
+            ids_expt = 0;
         }
     }
 
-    ///////////////////////////////// EX Stage /////////////////////////////////
-
-    let exs_valid    : logic    = exq_rvalid;
-    let exs_pc       : Addr     = exq_rdata.addr;
-    let exs_inst_bits: Inst     = exq_rdata.bits;
-    let exs_ctrl     : InstCtrl = exq_rdata.ctrl;
-    let exs_imm      : UIntX    = exq_rdata.imm;
-
-    // レジスタ
-    var regfile: UIntX<32>;
-
-    // 各レジスタを最後に書く予定のROBエントリ
-    var producer_valid: logic  [32];
-    var producer_tag  : RobTag [32];
-
-    // レジスタ番号
-    let exs_rs1_addr: logic<5> = exs_inst_bits[19:15];
-    let exs_rs2_addr: logic<5> = exs_inst_bits[24:20];
-
-    // データハザード
-    let exs_uses_rs1: logic = case exs_ctrl.itype {
-        InstType::R: 1,
-        InstType::I: if exs_ctrl.is_csr ? exs_ctrl.funct3[1:0] != 0 && !exs_ctrl.funct3[2] : 1,
-        InstType::S: 1,
-        InstType::B: 1,
-        default    : 0,
-    };
-    let exs_uses_rs2: logic = case exs_ctrl.itype {
-        InstType::R: 1,
-        InstType::S: 1,
-        InstType::B: 1,
-        default    : 0,
-    };
-    let exs_rs1_has_producer: logic = exs_uses_rs1 && exs_rs1_addr != 0 && producer_valid[exs_rs1_addr];
-    let exs_rs2_has_producer: logic = exs_uses_rs2 && exs_rs2_addr != 0 && producer_valid[exs_rs2_addr];
-    let exs_rs1_data_hazard : logic = exs_valid && exs_rs1_has_producer && !rob_query1_done;
-    let exs_rs2_data_hazard : logic = exs_valid && exs_rs2_has_producer && !rob_query2_done;
-    let exs_data_hazard     : logic = exs_rs1_data_hazard || exs_rs2_data_hazard;
-
-    // ソースレジスタのデータ
-    let exs_rs1_data: UIntX = switch {
-        exs_rs1_addr == 0                      : 0,
-        exs_rs1_has_producer && rob_query1_done: rob_query1_data.result,
-        default                                : regfile[exs_rs1_addr],
-    };
-    let exs_rs2_data: UIntX = switch {
-        exs_rs2_addr == 0                      : 0,
-        exs_rs2_has_producer && rob_query2_done: rob_query2_data.result,
-        default                                : regfile[exs_rs2_addr],
-    };
-
-    // ALU
-    var exs_op1       : UIntX;
-    var exs_op2       : UIntX;
-    var exs_alu_result: UIntX;
-    let exs_add_result: UIntX = exs_op1 + exs_op2;
+    ///////////////////////////////// Execution /////////////////////////////////
 
     always_comb {
-        case exs_ctrl.itype {
+        alu_read1_addr    = alu_issue_data.prs1;
+        alu_read2_addr    = alu_issue_data.prs2;
+        loadu_read_addr   = load_issue_data.prs1;
+        storeu_read1_addr = store_issue_data.prs1;
+        storeu_read2_addr = store_issue_data.prs2;
+        mdu_read1_addr    = mdu_issue_data.prs1;
+        mdu_read2_addr    = mdu_issue_data.prs2;
+        csru_read_addr    = csr_issue_data.prs1;
+    }
+
+    // *_issue_fire 実行ユニットへ命令を発行する
+    // *_done      実行ユニットの処理結果が有効
+    // *_complete  ROB completeポートを獲得
+    // *_issue_ready キューから命令を取り出す
+
+    ///////////////////////////////// ALU / Branch Execution /////////////////////////////////
+
+    var alu_op1: UIntX;
+    var alu_op2: UIntX;
+
+    always_comb {
+        let rs1_areg: ArchReg = alu_issue_data.bits[19:15];
+        let rs2_areg: ArchReg = alu_issue_data.bits[24:20];
+
+        case alu_issue_data.ctrl.itype {
             InstType::R, InstType::B: {
-                exs_op1 = exs_rs1_data;
-                exs_op2 = exs_rs2_data;
+                // R-type (add, sub, and, ...) / B-type (branch)
+                alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
+                alu_op2 = if rs2_areg == 0 ? 0 : alu_read2_data;
             }
             InstType::I, InstType::S: {
-                exs_op1 = exs_rs1_data;
-                exs_op2 = exs_imm;
+                // I-type (addi, load, store, JALR, CSR) / S-type
+                alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
+                alu_op2 = alu_issue_data.imm;
             }
             InstType::U, InstType::J: {
-                exs_op1 = exs_pc;
-                exs_op2 = exs_imm;
+                // U-type (LUI, AUIPC) / J-type (JAL)
+                // op1 = PC, op2 = immediate
+                alu_op1 = alu_issue_data.addr;
+                alu_op2 = alu_issue_data.imm;
             }
             default: {
-                exs_op1 = 'x;
-                exs_op2 = 'x;
+                alu_op1 = 0;
+                alu_op2 = 0;
             }
         }
+
     }
 
-    inst alum: alu (
-        ctrl  : exs_ctrl      ,
-        op1   : exs_op1       ,
-        op2   : exs_op2       ,
-        result: exs_alu_result,
+    let alu_is_fence_i: logic = alu_issue_data.bits[6:0] == OP_MISC_MEM && alu_issue_data.bits[14:12] == 3'b001;
+    let alu_at_head   : logic = rob_head_valid && rob_head_idx == alu_issue_data.rob_idx;
+    assign fencei_redirect = alu_complete && alu_is_fence_i;
+
+    var alu_result: UIntX;
+    inst alu_alu: alu (
+        ctrl  : alu_issue_data.ctrl,
+        op1   : alu_op1       ,
+        op2   : alu_op2       ,
+        result: alu_result    ,
     );
 
-    var exs_muldiv_is_requested: logic;
-    let exs_muldiv_valid       : logic = exs_valid && exs_ctrl.is_muldiv && !exs_data_hazard
-        && !exs_muldiv_is_requested;
-    var exs_muldiv_ready       : logic;
-    var exs_muldiv_rvalid      : logic;
-    var exs_muldiv_result      : UIntX;
+    let alu_is_br  : logic = inst_is_br(alu_issue_data.ctrl);
+    let alu_is_jalr: logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::I;
+    // let alu_is_jal : logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::J;
+
+    let alu_jalr_target: Addr = (alu_read1_data + alu_issue_data.imm) & ~1;
+
+    var branch_taken: logic;
+    inst alu_bru: brunit (
+        funct3: alu_issue_data.ctrl.funct3,
+        op1   : alu_op1              ,
+        op2   : alu_op2              ,
+        take  : branch_taken          ,
+    );
+
+    let branch_mispredict: logic = alu_issue_valid
+        && ((alu_is_br && alu_issue_data.pred_taken != branch_taken)
+            || (alu_is_jalr && (alu_issue_data.pred_taken != 1 || alu_issue_data.pred_target != alu_jalr_target)));
+
+    let alu_writes_rd: logic = alu_issue_valid && alu_issue_data.ctrl.rwb_en && alu_issue_data.bits[11:7] != 0;
+
+    let alu_writeback_data: UIntX = switch {
+        alu_issue_data.ctrl.is_jump: alu_next_pc,
+        alu_issue_data.ctrl.is_lui : alu_issue_data.imm,
+        default               : alu_result,
+    };
+
+    always_comb {
+        alu_next_pc = alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4);
+
+        alu_write_valid = alu_writes_rd && alu_issue_ready;
+        alu_write_addr  = alu_issue_data.pdst;
+        alu_write_data  = alu_writeback_data;
+    }
+
+    ///////////////////////////////// MDU Execution /////////////////////////////////
+
+    var mdu_ready       : logic;
+    var mdu_result      : UIntX;
+    var mdu_result_valid: logic;
+    var mdu_busy        : logic;
 
     inst mdu: muldivunit (
-        clk                       ,
-        rst                       ,
-        valid  : exs_muldiv_valid ,
-        ready  : exs_muldiv_ready ,
-        funct3 : exs_ctrl.funct3  ,
-        is_op32: exs_ctrl.is_op32 ,
-        op1    : exs_op1          ,
-        op2    : exs_op2          ,
-        rvalid : exs_muldiv_rvalid,
-        result : exs_muldiv_result,
+        clk                            ,
+        rst                            ,
+        valid  : mdu_issue_fire             ,
+        ready  : mdu_ready             ,
+        funct3 : mdu_issue_data.ctrl.funct3 ,
+        is_op32: mdu_issue_data.ctrl.is_op32,
+        op1    : mdu_read1_data        ,
+        op2    : mdu_read2_data        ,
+        rvalid : mdu_result_valid      ,
+        result : mdu_result            ,
     );
 
     always_ff {
         if_reset {
-            exs_muldiv_is_requested = 0;
-        } else {
-            // 次のステージに遷移
-            if exq_rvalid && exq_rready {
-                exs_muldiv_is_requested = 0;
-            } else {
-                // muldivunitにリクエストしたか判定する
-                if exs_muldiv_valid && exs_muldiv_ready {
-                    exs_muldiv_is_requested = 1;
-                }
-            }
+            mdu_busy         = 0;
+            mdu_active_entry = '0;
+            mdu_killed       = 0;
+        } else if csr_redirect_valid {
+            mdu_busy         = 0;
+            mdu_active_entry = '0;
+            mdu_killed       = 0;
+        } else if mdu_response_done {
+            // killされた命令でもMDU自体は完了させて解放する
+            mdu_busy   = 0;
+            mdu_killed = 0;
+        } else if mdu_issue_fire {
+            // Issue Queueから取り出した命令をMDU内で保持する
+            mdu_busy         = 1;
+            mdu_active_entry = mdu_issue_data;
+            mdu_killed       = 0;
+        } else if rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
+            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
+            // branchより若い実行中MDU命令をsquashする
+            // 演算は止めず結果だけを破棄する
+            mdu_killed = 1;
         }
     }
 
-    var exs_muldiv_rvalided: logic;
-    let exs_muldiv_stall   : logic = exs_ctrl.is_muldiv && !(exs_muldiv_rvalid && exs_muldiv_is_requested)
-        && !exs_muldiv_rvalided;
-
-    always_ff {
-        if_reset {
-            exs_muldiv_rvalided = 0;
-        } else {
-            // 次のステージに遷移
-            if exq_rvalid && exq_rready {
-                exs_muldiv_rvalided = 0;
-            } else if exs_muldiv_is_requested {
-                // muldivunitの処理が完了していたら1にする
-                exs_muldiv_rvalided |= exs_muldiv_rvalid;
-            }
-        }
-    }
-
-    var exs_brunit_take: logic;
-    inst bru: brunit (
-        funct3: exs_ctrl.funct3,
-        op1   : exs_op1        ,
-        op2   : exs_op2        ,
-        take  : exs_brunit_take,
-    );
-
-    let exs_stall    : logic = exs_data_hazard || exs_muldiv_stall;
-    let exs_needs_mem: logic = inst_is_memop(exs_ctrl) || exs_ctrl.is_csr || exs_ctrl.is_jump || inst_is_br(exs_ctrl)
-        || exq_rdata.expt.valid;
+    ///////////////////////////////// Load/Store Execution /////////////////////////////////
 
     always_comb {
-        rob_allocate_done         = !exs_needs_mem;
-        rob_allocate_data.addr    = exq_rdata.addr;
-        rob_allocate_data.bits    = exq_rdata.bits;
-        rob_allocate_data.ctrl    = exq_rdata.ctrl;
-        rob_allocate_data.rd_addr = exq_rdata.bits[11:7];
-        rob_allocate_data.result  = switch {
-            exs_ctrl.is_lui   : exq_rdata.imm,
-            exs_ctrl.is_muldiv: exs_muldiv_result,
-            default           : exs_alu_result,
-        };
+        memu_input_ctrl = '0;
+        memu_input_addr = 0;
+        memu_input_rs2  = 0;
 
-        rob_allocate_data.expt       = memq_wdata.expt;
-        rob_allocate_data.raise_trap = 0;
-
-        rob_query1_tag = producer_tag[exs_rs1_addr];
-        rob_query2_tag = producer_tag[exs_rs2_addr];
-    }
-
-    // 未解決の直列化命令がROB/MEM内にある
-    var serial_pending  : logic;
-    var csru_rdata      : UIntX;
-    var csru_raise_trap : logic;
-    var csru_trap_vector: Addr ;
-    var csru_trap_return: logic;
-
-    // 命令が進む経路に空きがあるか
-    let exs_route_ready: logic = !exs_needs_mem || memq_wready;
-    // EX段の命令がROBへ実際に登録された
-    let rob_allocate_fire: logic = rob_allocate_valid && rob_allocate_ready;
-    // ROBに登録された命令が直列化命令（後続命令を確定できない命令）かどうか
-    // 分岐予測の確認はMEM段で行うため，解決前の若い命令をROBへ登録しない
-    let exs_is_serializing: logic = exs_ctrl.is_jump || inst_is_br(exs_ctrl) || exs_ctrl.is_csr
-        || memq_wdata.expt.valid;
-    // ROBに登録された命令が直列化命令の場合，次の命令のROB登録を待つ
-    let serial_allocate: logic = rob_allocate_fire && exs_is_serializing;
-
-    let producer_allocate: logic = rob_allocate_fire && rob_allocate_data.ctrl.rwb_en && rob_allocate_data.rd_addr != 0;
-
-    always_comb {
-        // EX -> MEM
-        // 予測の確認
-        exs_is_jalr       = exs_ctrl.is_jump && exs_ctrl.itype == InstType::I;
-        exs_actual_target = exs_add_result & ~1;
-
-        // ROBだけallocationされたり MEM FIFOだけ書き込まれたりするのを防ぐ
-        rob_allocate_valid = exq_rvalid && exs_route_ready && !exs_stall && !serial_pending && !control_hazard;
-        exq_rready         = rob_allocate_ready && exs_route_ready && !exs_stall && !serial_pending && !control_hazard;
-        memq_wvalid        = rob_allocate_fire && exs_needs_mem;
-
-        memq_wdata.addr = exq_rdata.addr;
-        memq_wdata.bits = exq_rdata.bits;
-        memq_wdata.ctrl = exq_rdata.ctrl;
-        memq_wdata.imm  = exq_rdata.imm;
-
-        memq_wdata.rs1_addr = exs_rs1_addr;
-        memq_wdata.rs1_data = exs_rs1_data;
-        memq_wdata.rs2_data = exs_rs2_data;
-        // MEMへ進む命令で必要なALU結果はロード/ストアのアドレスだけ
-        // 汎用ALUのシフタ等をMEM FIFOの入力へ接続しない
-        memq_wdata.alu_result = exs_add_result;
-        memq_wdata.br_taken   = exs_ctrl.is_jump || inst_is_br(exs_ctrl) && exs_brunit_take;
-        memq_wdata.jump_addr  = if inst_is_br(exs_ctrl) ? exs_pc + exs_imm : exs_add_result & ~1;
-        memq_wdata.rob_tag    = rob_allocate_tag;
-
-        memq_wdata.pred_taken  = exq_rdata.pred_taken;
-        memq_wdata.pred_target = exq_rdata.pred_target;
-
-        // exception
-        let instruction_address_misaligned: logic = IALIGN == 32 && memq_wdata.br_taken && memq_wdata.jump_addr[1:0]
-            != 2'b00;
-        let memaddr                       : Addr  = if exs_ctrl.is_amo ? exs_rs1_data : exs_add_result;
-        let loadstore_address_misaligned  : logic = inst_is_memop(exs_ctrl)
-            && case exs_ctrl.funct3[1:0] {
-                2'b00  : 1'b0, // B
-                2'b01  : memaddr[0] != 1'b0, // H
-                2'b10  : memaddr[1:0] != 2'b0, // W
-                2'b11  : memaddr[2:0] != 3'b0, // D
-                default: 1'b0,
-            };
-        memq_wdata.expt = exq_rdata.expt;
-        if !memq_wdata.expt.valid {
-            if instruction_address_misaligned {
-                memq_wdata.expt.valid = 1;
-                memq_wdata.expt.cause = CsrCause::INSTRUCTION_ADDRESS_MISALIGNED;
-                memq_wdata.expt.value = memq_wdata.jump_addr;
-            } else if loadstore_address_misaligned {
-                memq_wdata.expt.valid = 1;
-                memq_wdata.expt.cause = if exs_ctrl.is_load ?
-                    CsrCause::LOAD_ADDRESS_MISALIGNED
-                :
-                    CsrCause::STORE_AMO_ADDRESS_MISALIGNED
-                ;
-                memq_wdata.expt.value = memaddr;
-            }
-        }
-    }
-
-    ///////////////////////////////// MEM Stage /////////////////////////////////
-
-    let mems_valid    : logic            = memq_rvalid;
-    let mems_pc       : Addr             = memq_rdata.addr;
-    let mems_inst_bits: Inst             = memq_rdata.bits;
-    let mems_ctrl     : InstCtrl         = memq_rdata.ctrl;
-    let mems_expt     : ExceptionInfo    = memq_rdata.expt;
-    let mems_rd_addr  : logic        <5> = mems_inst_bits[11:7];
-
-    let mems_is_jalr              : logic = mems_ctrl.is_jump && mems_ctrl.itype == InstType::I;
-    let mems_is_branch            : logic = inst_is_br(mems_ctrl);
-    let mems_branch_mispredict    : logic = mems_is_branch && memq_rdata.pred_taken != memq_rdata.br_taken;
-    let mems_jalr_mispredict      : logic = mems_is_jalr
-        && (!memq_rdata.pred_taken || memq_rdata.pred_target != memq_rdata.jump_addr);
-    let mems_prediction_mispredict: logic = mems_valid && (mems_branch_mispredict || mems_jalr_mispredict);
-    let mems_recovery_pc          : Addr  = if memq_rdata.br_taken ?
-        memq_rdata.jump_addr
-    :
-        mems_pc + (if mems_ctrl.is_rvc ? 2 : 4)
-    ;
-
-    let mems_is_store   : logic = inst_is_store(mems_ctrl);
-    let mems_at_rob_head: logic = rob_head_valid && rob_head_tag == memq_rdata.rob_tag;
-
-    // 命令が直列化命令（後続命令を確定できない命令）かどうか
-    let mems_is_serializing: logic = mems_ctrl.is_jump || inst_is_br(mems_ctrl) || mems_ctrl.is_csr || mems_expt.valid;
-
-    // Storeまたは直列化命令ならROB先頭の場合だけ実行してよい
-    let mems_requires_head: logic = mems_is_store || mems_ctrl.is_amo || mems_ctrl.is_csr || mems_expt.valid;
-    let mems_can_execute  : logic = !mems_requires_head || mems_at_rob_head;
-
-    let serial_complete: logic = rob_complete_valid && mems_is_serializing;
-
-    always_ff {
-        if_reset {
-            serial_pending = 0;
-        } else {
-            if serial_complete {
-                serial_pending = 0;
-            } else if serial_allocate {
-                serial_pending = 1;
-            }
-        }
-    }
-
-    var memu_rdata: UIntX;
-    var memu_stall: logic;
-    let memu_addr : Addr  = if mems_ctrl.is_amo ? memq_rdata.rs1_data : memq_rdata.alu_result;
-
-    var minstret: UInt64;
-
-    // ROB先頭命令の最初のサイクルでだけ受け付ける
-    var mems_intr_checked: logic;
-    let mems_can_intr    : logic = mems_valid && mems_at_rob_head && !mems_intr_checked;
-
-    always_ff {
-        if_reset {
-            mems_intr_checked = 0;
-        } else if !mems_valid || memq_rready {
-            // 空または現在の命令をMEMから取り出した
-            mems_intr_checked = 0;
-        } else if mems_at_rob_head {
-            mems_intr_checked = 1;
+        if memu_active {
+            memu_input_ctrl = memu_active_entry.ctrl;
+            memu_input_addr = memu_active_addr;
+            memu_input_rs2  = memu_active_rs2;
+        } else if load_issue_fire {
+            memu_input_ctrl = load_issue_data.ctrl;
+            memu_input_addr = loadu_read_data + load_issue_data.imm;
+            memu_input_rs2  = 0;
+        } else if store_issue_fire {
+            memu_input_ctrl = store_issue_data.ctrl;
+            memu_input_addr = storeu_read1_data + store_issue_data.imm;
+            memu_input_rs2  = storeu_read2_data;
         }
     }
 
     inst memu: memunit (
-        clk                                                       ,
-        rst                                                       ,
-        valid : mems_valid && mems_can_execute && !csru_raise_trap,
-        ctrl  : mems_ctrl                                         ,
-        addr  : memu_addr                                         ,
-        rs2   : memq_rdata.rs2_data                               ,
-        rdata : memu_rdata                                        ,
-        stall : memu_stall                                        ,
-        membus: d_membus                                          ,
+        clk   : clk                                       ,
+        rst   : rst                                       ,
+        valid : memu_active || load_issue_fire || store_issue_fire,
+        ctrl  : memu_input_ctrl                           ,
+        addr  : memu_input_addr                           ,
+        rs2   : memu_input_rs2                            ,
+        rdata : memu_result                               ,
+        stall : memu_stall                                ,
+        done  : memu_done                                 ,
+        membus: d_membus                                  ,
     );
+
+    var minstret: UInt64;
+
+    always_ff {
+        if_reset {
+            memu_active         = 0;
+            memu_active_is_load = 0;
+            memu_active_entry   = '0;
+            memu_active_addr    = 0;
+            memu_active_rs2     = 0;
+            memu_killed         = 0;
+        } else if csr_redirect_valid {
+            memu_active         = 0;
+            memu_active_is_load = 0;
+            memu_active_entry   = '0;
+            memu_active_addr    = 0;
+            memu_active_rs2     = 0;
+            memu_killed         = 0;
+        } else if memu_response_done {
+            // killされた命令でもMEMU自体は完了させて解放する
+            memu_active = 0;
+            memu_killed = 0;
+        } else if load_issue_fire {
+            // Issue Queueから取り出した命令をMEMU内で保持する
+            memu_active         = 1;
+            memu_active_is_load = 1;
+            memu_active_entry   = load_issue_data;
+            memu_active_addr    = loadu_read_data + load_issue_data.imm;
+            memu_active_rs2     = 0;
+            memu_killed         = 0;
+        } else if store_issue_fire {
+            // Issue Queueから取り出した命令をMEMU内で保持する
+            memu_active         = 1;
+            memu_active_is_load = 0;
+            memu_active_entry   = store_issue_data;
+            memu_active_addr    = storeu_read1_data + store_issue_data.imm;
+            memu_active_rs2     = storeu_read2_data;
+            memu_killed         = 0;
+        } else if rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
+            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
+            // branchより若い実行中MEMU命令をsquashする
+            // 演算は止めず結果だけを破棄する
+            memu_killed = 1;
+        }
+    }
+
+    let storeu_at_head: logic = store_issue_valid && rob_head_valid && rob_head_idx == store_issue_data.rob_idx;
+
+    ///////////////////////////////// CSR / System Execution /////////////////////////////////
+
+    var csru_result     : UIntX;
+    var csru_raise_trap : logic;
+    var csru_trap_vector: Addr ;
+    var csru_trap_return: logic;
+
+    let csru_at_head: logic = csr_issue_valid && rob_head_valid && rob_head_idx == csr_issue_data.rob_idx;
 
     inst csru: csrunit (
-        clk                                        ,
-        rst                                        ,
-        valid      : mems_valid && mems_can_execute,
-        pc         : mems_pc                       ,
-        inst_bits  : mems_inst_bits                ,
-        ctrl       : mems_ctrl                     ,
-        expt_info  : mems_expt                     ,
-        rd_addr    : mems_rd_addr                  ,
-        csr_addr   : mems_inst_bits[31:20]         ,
-        rs1_addr   : memq_rdata.rs1_addr           ,
-        rs1_data   : memq_rdata.rs1_data           ,
-        can_intr   : mems_can_intr                 ,
-        rdata      : csru_rdata                    ,
-        mode       : csru_priv_mode                ,
-        raise_trap : csru_raise_trap               ,
-        trap_vector: csru_trap_vector              ,
-        trap_return: csru_trap_return              ,
-        minstret                                   ,
-        led                                        ,
-        aclint                                     ,
+        clk                                       ,
+        rst                                       ,
+        valid      : csru_active                  ,
+        pc         : csru_active_entry.addr       ,
+        inst_bits  : csru_active_entry.bits       ,
+        ctrl       : csru_active_entry.ctrl       ,
+        expt_info  : csru_active_entry.expt       ,
+        rd_areg    : csru_active_entry.bits[11:7] ,
+        csr_addr   : csru_active_entry.bits[31:20],
+        rs1_areg   : csru_active_entry.bits[19:15],
+        rs1_data   : csru_active_rs1_data         ,
+        can_intr   : 0                            , // 当面は割り込みなし
+        rdata      : csru_result                  ,
+        mode       : csru_priv_mode               ,
+        raise_trap : csru_raise_trap              ,
+        trap_vector: csru_trap_vector             ,
+        trap_return: csru_trap_return             ,
+        minstret                                  ,
+        led                                       ,
+        aclint                                    ,
     );
 
+    always_ff {
+        if_reset {
+            csru_active          = 0;
+            csru_active_entry    = '0;
+            csru_active_rs1_data = 0;
+        } else if csr_redirect_valid {
+            csru_active          = 0;
+            csru_active_entry    = '0;
+            csru_active_rs1_data = 0;
+        } else if csru_complete {
+            csru_active = 0;
+        } else if csr_issue_fire {
+            csru_active          = 1;
+            csru_active_entry    = csr_issue_data;
+            csru_active_rs1_data = csru_read_data;
+        }
+    }
+
+    ///////////////////////////////// Issue / Completion / Writeback /////////////////////////////////
+
+    let load_has_older_store: logic = storeu_oldest_valid && (storeu_oldest_data.rob_idx - rob_head_idx)
+        <: (load_issue_data.rob_idx - rob_head_idx);
+
+    // Select: issue_queueのissue_validはソースレジスタがreadyなentryを示す
+    // Issue: issue_fireが成立すると演算器へ投入し、Issue Queueから取り除く
+    let load_candidate : logic = load_issue_valid && !load_has_older_store;
+    let store_candidate: logic = store_issue_valid && storeu_at_head;
+
     always_comb {
-        // MEM -> WB
-        memq_rready        = mems_can_execute && !memu_stall;
-        rob_complete_valid = memq_rvalid && mems_can_execute && !memu_stall;
-        rob_complete_tag   = memq_rdata.rob_tag;
-
-        rob_complete_data.addr    = memq_rdata.addr;
-        rob_complete_data.bits    = memq_rdata.bits;
-        rob_complete_data.ctrl    = memq_rdata.ctrl;
-        rob_complete_data.rd_addr = memq_rdata.bits[11:7];
-
-        rob_complete_data.result = switch {
-            mems_ctrl.is_lui                     : memq_rdata.imm,
-            mems_ctrl.is_jump                    : memq_rdata.addr + (if mems_ctrl.is_rvc ? 2 : 4),
-            mems_ctrl.is_load || mems_ctrl.is_amo: memu_rdata,
-            mems_ctrl.is_csr                     : csru_rdata,
-            default                              : memq_rdata.alu_result
-        };
-
-        rob_complete_data.expt       = memq_rdata.expt;
-        rob_complete_data.raise_trap = csru_raise_trap && !csru_trap_return;
-
+        // Storeはprecise state維持のためROB先頭のみ
+        store_issue_fire = !memu_active && store_candidate;
+        // プログラム順で古いStoreがないLoadは、ROB先頭になる前でも実行可能
+        load_issue_fire = !memu_active && !store_issue_fire && load_candidate;
+        // MDUがidleなら実行開始・継続
+        mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_busy;
+        // CSRはROB先頭かつoperand readyなら実行
+        csr_issue_fire = !csru_active && csr_issue_valid && csru_at_head;
+        // ALUは(fence_iでないまたはROB先頭)かつoperand readyなら実行開始・継続
+        alu_issue_fire = alu_issue_valid && (!alu_is_fence_i || alu_at_head);
     }
 
     always_comb {
-        control_hazard         = mems_valid && mems_can_execute && (csru_raise_trap || mems_prediction_mispredict);
-        control_hazard_pc_next = if csru_raise_trap ? csru_trap_vector : mems_recovery_pc;
+        alu_complete = alu_issue_fire;
+
+        // 内部の演算が完了したか
+        mdu_response_done  = mdu_busy && mdu_result_valid;
+        memu_response_done = memu_done;
+
+        // 既にkill済みまたはこのcycleにrollback対象になった場合は演算結果をPRF/ROBへ送らない
+        let mdu_killed_now : logic = mdu_killed
+            || (rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
+                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
+        let memu_killed_now: logic = memu_killed
+            || (rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
+                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
+
+        // killされた命令は完了扱いにしない
+        mdu_complete  = mdu_response_done && !mdu_killed_now;
+        memu_complete = memu_response_done && !memu_killed_now;
+
+        loadu_complete  = memu_complete && memu_active_is_load;
+        storeu_complete = memu_complete && !memu_active_is_load;
+        csru_complete   = csru_active;
     }
 
-    ///////////////////////////////// WB Stage /////////////////////////////////
+    always_comb {
+        // Issue Queueのdequeueと、実行完了時のPRF Writeback (Commitとは別)
+        alu_issue_ready    = alu_issue_fire;
+        mdu_issue_ready    = mdu_issue_fire;
+        load_issue_ready  = load_issue_fire;
+        store_issue_ready = store_issue_fire;
+        csr_issue_ready   = csr_issue_fire;
 
-    let wbs_valid  : logic       = rob_commit_valid;
-    let wbs_ctrl   : InstCtrl    = rob_commit_data.ctrl;
-    let wbs_rd_addr: logic   <5> = rob_commit_data.rd_addr;
-    let wbs_wb_data: UIntX       = rob_commit_data.result;
+        loadu_write_valid = loadu_complete && memu_active_entry.ctrl.is_load && memu_active_entry.bits[11:7] != 0;
+        loadu_write_addr  = if memu_active_is_load ? memu_active_entry.pdst : 0;
+        loadu_write_data  = if memu_active_is_load ? memu_result : 0;
+
+        csru_write_valid = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0;
+        csru_write_addr  = csru_active_entry.pdst;
+        csru_write_data  = csru_result;
+
+        mdu_write_valid = mdu_complete && mdu_active_entry.ctrl.rwb_en && mdu_active_entry.bits[11:7] != 0;
+        mdu_write_addr  = mdu_active_entry.pdst;
+        mdu_write_data  = mdu_result;
+    }
+
+    let branch_actual_next_pc: Addr = switch {
+        alu_is_jalr: alu_jalr_target,
+        branch_taken: (alu_issue_data.addr + alu_issue_data.imm),
+        default    : (alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4))
+    };
+
+    always_comb {
+        mispredict_redirect = alu_complete && branch_mispredict;
+        csr_redirect_request = csru_complete && csru_raise_trap;
+
+        recovery_redirect_valid   = mispredict_redirect || csr_redirect_request;
+        csr_redirect_valid = csr_redirect_request;
+
+        rob_rollback_start = rob_rollback_request;
+        rob_rollback_idx   = rob_rollback_request_idx;
+
+        recovery_redirect_pc = if csr_redirect_request ? csru_trap_vector : branch_actual_next_pc;
+    }
+
+    always_ff {
+        if_reset {
+            rob_rollback_request      = 0;
+            rob_rollback_request_idx  = 0;
+            rob_rollback_request_head_idx = 0;
+            rob_rollback_request_pc   = 0;
+        } else {
+            rob_rollback_request = mispredict_redirect;
+
+            if mispredict_redirect {
+                rob_rollback_request_idx  = alu_issue_data.rob_idx;
+                rob_rollback_request_head_idx = rob_head_idx;
+                rob_rollback_request_pc   = branch_actual_next_pc;
+            }
+        }
+    }
+
+    ///////////////////////////////// Commit /////////////////////////////////
+
+    // すべての命令を対象としたCommit handshake
+    let rob_commit_fire: logic = rob_commit_valid && rob_commit_ready;
 
     always_ff {
         if_reset {
             minstret = 0;
         } else {
-            if rob_commit_valid && rob_commit_ready && !rob_commit_data.raise_trap {
+            if rob_commit_fire && !rob_commit_data.raise_trap {
                 minstret += 1;
             }
         }
     }
 
+    // rdを書き換えた命令のCommitで、上書き前の物理レジスタを解放する
+    let commit_free_stale_pdst: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.ldst != 0
+        && !rob_commit_data.raise_trap;
+
+    // serializing_inst_pending := 制御結果がまだ確定していない命令が存在する
     always_ff {
-        // ROB先頭が完成済み & コミットが成立 & レジスタ書込み命令 & x0ではない & trapではない
-        if rob_commit_valid && rob_commit_ready && rob_commit_data.ctrl.rwb_en && rob_commit_data.rd_addr != 0
-            && !rob_commit_data.raise_trap {
-            regfile[rob_commit_data.rd_addr] = rob_commit_data.result;
+        if_reset {
+            serializing_inst_pending = 0;
+        } else if recovery_redirect_valid {
+            serializing_inst_pending = 0;
+        } else if (alu_complete && alu_is_fence_i) || csru_complete {
+            serializing_inst_pending = 0;
+        } else if dispatch_fire && ids_is_serial {
+            serializing_inst_pending = 1;
+        }
+    }
+    // unresolved_branch := 分岐結果がまだ確定していない命令が存在する
+    always_ff {
+        if_reset {
+            unresolved_branch = 0;
+        } else if recovery_redirect_valid {
+            unresolved_branch = 0;
+        } else if alu_complete && (alu_is_jalr || inst_is_br(alu_issue_data.ctrl)) {
+            unresolved_branch = 0;
+        } else if dispatch_fire && ids_is_spec_branch {
+            unresolved_branch = 1;
         }
     }
 
     always_comb {
-        // WB -> END
-        rob_commit_ready = 1;
-    }
+        // ROB先頭の完成済み命令をプログラム順にCommitする
+        rob_commit_ready = !rob_rollback_busy && !rob_rollback_start;
 
-    ///////////////////////////////// Pending Writes /////////////////////////////////
-
-    // ROB先頭命令が実際にコミットされた
-    let rob_commit_fire: logic = rob_commit_valid && rob_commit_ready;
-
-    let producer_commit: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.rd_addr != 0;
-
-    always_ff {
-        if_reset {
-            for i in 0..32 {
-                producer_valid[i] = 0;
-                producer_tag[i]   = 0;
-            }
-        } else if csru_raise_trap {
-            // ROBと一緒に、フラッシュした命令の依存情報も破棄する
-            for i in 0..32 {
-                producer_valid[i] = 0;
-                producer_tag[i]   = 0;
-            }
+        // Free Listはrollback優先
+        flist_wvalid = rob_rollback_restores_rd || commit_free_stale_pdst;
+        if rob_rollback_restores_rd {
+            flist_wdata = rob_rollback_data.pdst;
         } else {
-            // 最新producer自身がcommitした場合だけ解除
-            if producer_commit && producer_valid[rob_commit_data.rd_addr] && producer_tag[rob_commit_data.rd_addr]
-                == rob_head_tag && !(producer_allocate && rob_allocate_data.rd_addr == rob_commit_data.rd_addr) {
-                producer_valid[rob_commit_data.rd_addr] = 0;
-            }
-
-            // 同じサイクルなら新しいallocationを優先
-            if producer_allocate {
-                producer_valid[rob_allocate_data.rd_addr] = 1;
-                producer_tag[rob_allocate_data.rd_addr]   = rob_allocate_tag;
-            }
+            flist_wdata = rob_commit_data.stale_pdst;
         }
-    }
 
-    ///////////////////////////////// DEBUG /////////////////////////////////
-
-    #[ifdef(PRINT_DEBUG)]
-    {
-        var clock_count: u64;
-
-        var perf_cycles         : u64;
-        var perf_issued         : u64;
-        var perf_committed      : u64;
-        var perf_ex_empty       : u64;
-        var perf_serial_stall   : u64;
-        var perf_raw_stall      : u64;
-        var perf_muldiv_stall   : u64;
-        var perf_rob_full_stall : u64;
-        var perf_memq_full_stall: u64;
-        var perf_mem_wait       : u64;
-        var perf_head_wait      : u64;
-        var perf_control_hazard : u64;
-
-        always_ff {
-            if_reset {
-                clock_count = 1;
-
-                perf_cycles          = 0;
-                perf_issued          = 0;
-                perf_committed       = 0;
-                perf_ex_empty        = 0;
-                perf_serial_stall    = 0;
-                perf_raw_stall       = 0;
-                perf_muldiv_stall    = 0;
-                perf_rob_full_stall  = 0;
-                perf_memq_full_stall = 0;
-                perf_mem_wait        = 0;
-                perf_head_wait       = 0;
-                perf_control_hazard  = 0;
-            } else {
-                clock_count += 1;
-
-                perf_cycles += 1;
-
-                if rob_allocate_fire {
-                    perf_issued += 1;
-                }
-
-                if rob_commit_fire {
-                    perf_committed += 1;
-                }
-
-                // EX段の停止理由を排他的に数える
-                if !exq_rvalid {
-                    perf_ex_empty += 1;
-                } else if control_hazard {
-                    perf_control_hazard += 1;
-                } else if serial_pending {
-                    perf_serial_stall += 1;
-                } else if exs_data_hazard {
-                    perf_raw_stall += 1;
-                } else if exs_muldiv_stall {
-                    perf_muldiv_stall += 1;
-                } else if !rob_allocate_ready {
-                    perf_rob_full_stall += 1;
-                } else if !exs_route_ready {
-                    perf_memq_full_stall += 1;
-                }
-
-                // MEM側はEX停止理由と重複してもよい独立カウンタ
-                if memq_rvalid && memu_stall {
-                    perf_mem_wait += 1;
-                }
-
-                if memq_rvalid && !mems_can_execute {
-                    perf_head_wait += 1;
-                }
-
-                $display("");
-                $display("# %d", clock_count);
-
-                $display("FRONTEND ------");
-                $display(" redirect : %b", frontend_redirect);
-                $display(" next pc  : %h", i_membus.next_pc);
-                $display("ID ------");
-                if ids_valid {
-                    $display("  %h : %h", ids_pc, ids_inst_bits);
-                    $display("  itype : %b", ids_ctrl.itype);
-                    $display("  imm   : %h", ids_imm);
-                }
-                $display("EX -----");
-                if exs_valid {
-                    $display("  %h : %h", exq_rdata.addr, exq_rdata.bits);
-                    $display("  op1     : %h", exs_op1);
-                    $display("  op2     : %h", exs_op2);
-                    $display("  alu     : %h", exs_alu_result);
-                    $display("  dhazard : %b", exs_data_hazard);
-                    if inst_is_br(exs_ctrl) {
-                        $display("  br take : %b", exs_brunit_take);
-                    }
-                }
-                $display("MEM -----");
-                if mems_valid {
-                    $display("  %h : %h", memq_rdata.addr, memq_rdata.bits);
-                    $display("  mem stall : %b", memu_stall);
-                    $display("  mem rdata : %h", memu_rdata);
-                    if mems_ctrl.is_csr {
-                        $display("  csr rdata : %h", csru_rdata);
-                        $display("  csr trap  : %b", csru_raise_trap);
-                        $display("  csr vec   : %h", csru_trap_vector);
-                    }
-                    if memq_rdata.br_taken {
-                        $display("  JUMP TO   : %h", memq_rdata.jump_addr);
-                    }
-                }
-                $display("WB ----");
-                if wbs_valid {
-                    $display("  %h : %h", rob_commit_data.addr, rob_commit_data.bits);
-                    if wbs_ctrl.rwb_en {
-                        $display("  reg[%d] <= %h", wbs_rd_addr, wbs_wb_data);
-                    }
-                }
-
-                $display("PERFORMANCE COUNTERS");
-                $display("  total cycles             : %0d", perf_cycles);
-                $display("  instructions issued      : %0d", perf_issued);
-                $display("  instructions committed   : %0d", perf_committed);
-                $display("  EX has no instruction    : %0d", perf_ex_empty);
-                $display("  control hazard / flush   : %0d", perf_control_hazard);
-                $display("  serializing instruction  : %0d", perf_serial_stall);
-                $display("  RAW dependency           : %0d", perf_raw_stall);
-                $display("  multiply/divide wait     : %0d", perf_muldiv_stall);
-                $display("  ROB full                 : %0d", perf_rob_full_stall);
-                $display("  EX/MEM queue full        : %0d", perf_memq_full_stall);
-                $display("  memory response wait     : %0d", perf_mem_wait);
-                $display("  waiting for ROB head     : %0d", perf_head_wait);
-            }
-        }
+        rob_rollback_ready = 1;
     }
 
     ///////////////////////////////// Pipeline trace /////////////////////////////////
@@ -775,40 +886,78 @@ module core (
             } else {
                 // Each line records only information available at this point.
                 // test/konata.py assigns dynamic instruction IDs and resolves flushes.
-                if ids_fire {
+                if dispatch_fire {
                     $display("K\t%0d\tX\t%h\t%h\t%b", trace_cycle, ids_pc, ids_inst_bits, ids_ctrl.itype);
                 }
-                if rob_allocate_fire {
+                if rob_allocate_valid && rob_allocate_ready {
                     $display(
                         "K\t%0d\tA\t%0d\t%h\t%h\t%b",
                         trace_cycle,
-                        rob_allocate_tag,
-                        exs_pc,
-                        exs_inst_bits,
-                        exs_needs_mem,
+                        rob_allocate_idx,
+                        ids_pc,
+                        ids_inst_bits,
+                        ids_is_load || ids_is_store,
                     );
                 }
-                if rob_complete_valid {
-                    $display("K\t%0d\tC\t%0d", trace_cycle, rob_complete_tag);
+                if alu_complete {
+                    $display("K\t%0d\tC\t%0d\t%h\t%h", trace_cycle, alu_issue_data.rob_idx, alu_issue_data.addr, alu_issue_data.bits);
                 }
+                if loadu_complete || storeu_complete {
+                    $display(
+                        "K\t%0d\tC\t%0d\t%h\t%h",
+                        trace_cycle,
+                        memu_active_entry.rob_idx,
+                        memu_active_entry.addr,
+                        memu_active_entry.bits,
+                    );
+                }
+                if mdu_complete {
+                    $display(
+                        "K\t%0d\tC\t%0d\t%h\t%h",
+                        trace_cycle,
+                        mdu_active_entry.rob_idx,
+                        mdu_active_entry.addr,
+                        mdu_active_entry.bits,
+                    );
+                }
+                if csru_complete {
+                    $display(
+                        "K\t%0d\tC\t%0d\t%h\t%h",
+                        trace_cycle,
+                        csru_active_entry.rob_idx,
+                        csru_active_entry.addr,
+                        csru_active_entry.bits,
+                    );
+                }
+                // Register writeの有無にかかわらず、すべてのROB commitを記録する
                 if rob_commit_fire {
                     $display(
                         "K\t%0d\tW\t%0d\t%h\t%h",
                         trace_cycle,
-                        rob_head_tag,
+                        rob_head_idx,
                         rob_commit_data.addr,
                         rob_commit_data.bits,
                     );
                 }
-                if control_hazard {
+                if csr_redirect_valid {
                     $display(
-                        "K\t%0d\tR\tMEM\t%h\t%h\t%h",
+                        "K\t%0d\tR\tBACKEND\t%h\t%h\t%h",
                         trace_cycle,
-                        mems_pc,
-                        mems_inst_bits,
-                        control_hazard_pc_next,
+                        csr_issue_data.addr,
+                        csr_issue_data.bits,
+                        recovery_redirect_pc,
                     );
-                } else if prediction_redirect {
+                } else if recovery_redirect_valid {
+                    $display(
+                        "K\t%0d\tR\tCTRL\t%h\t%h\t%h\t%0d\t%0d",
+                        trace_cycle,
+                        alu_issue_data.addr,
+                        alu_issue_data.bits,
+                        recovery_redirect_pc,
+                        alu_issue_data.rob_idx,
+                        rob_head_idx,
+                    );
+                } else if pred_redirect_valid {
                     $display("K\t%0d\tR\tPRED\t%h\t%h\t%h", trace_cycle, ids_pc, ids_inst_bits, ids_pred_target);
                 }
                 trace_cycle += 1;
@@ -826,9 +975,9 @@ module core (
         predict_taken: bimodal_pred_taken,
         predict_valid: bimodal_pred_valid,
 
-        update_valid: rob_allocate_fire && inst_is_br(exs_ctrl),
-        update_pc   : exs_pc                                   ,
-        update_taken: exs_brunit_take                          ,
+        update_valid: alu_issue_valid && alu_issue_ready && inst_is_br(alu_issue_data.ctrl),
+        update_pc   : alu_issue_data.addr                                        ,
+        update_taken: branch_taken                                           ,
     );
 
     inst btb: branch_target_buffer (
@@ -839,75 +988,278 @@ module core (
         predict_hit   : btb_hit   ,
         predict_target: btb_target,
 
-        update_valid : rob_allocate_fire && exs_is_jalr,
-        update_pc    : exs_pc                          ,
-        update_target: exs_actual_target               ,
+        update_valid : alu_issue_valid && alu_issue_ready && alu_is_jalr,
+        update_pc    : alu_issue_data.addr                         ,
+        update_target: alu_jalr_target                        ,
     );
 
-    ///////////////////////////////// FIFO /////////////////////////////////
+    ///////////////////////////////// Issue Queues /////////////////////////////////
 
-    inst id_ex_fifo: fifo #(
-        DATA_TYPE: exq_type,
-        WIDTH    : 2       ,
+    inst alu_iq: issue_queue #(
+        ENTRY_COUNT: 8,
+        INDEX_WIDTH: 3,
     ) (
-        clk                   ,
-        rst                   ,
-        flush : control_hazard,
-        wready: exq_wready    ,
-        wvalid: exq_wvalid    ,
-        wdata : exq_wdata     ,
-        rready: exq_rready    ,
-        rvalid: exq_rvalid    ,
-        rdata : exq_rdata     ,
+        clk                    ,
+        rst                    ,
+        flush: csr_redirect_valid,
+
+        squash     : rob_rollback_request     ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
+
+        dispatch_valid   : alu_dispatch_valid        ,
+        dispatch_ready   : alu_dispatch_ready        ,
+        dispatch_data    : alu_dispatch_data         ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
+
+        wakeup0_valid: alu_write_valid  ,
+        wakeup0_pdst : alu_write_addr   ,
+        wakeup1_valid: loadu_write_valid,
+        wakeup1_pdst : loadu_write_addr ,
+        wakeup2_valid: mdu_write_valid  ,
+        wakeup2_pdst : mdu_write_addr   ,
+        wakeup3_valid: csru_write_valid ,
+        wakeup3_pdst : csru_write_addr  ,
+
+        issue_valid: alu_issue_valid,
+        issue_ready: alu_issue_ready,
+        issue_data : alu_issue_data ,
+
+        oldest_valid: alu_oldest_valid,
+        oldest_data : alu_oldest_data ,
     );
 
-    inst ex_mem_fifo: fifo #(
-        DATA_TYPE: memq_type,
-        WIDTH    : 2        ,
+    // Load用Issue Queue。実行済みアクセスをCommitまで保持するLQではない。
+    inst load_iq: issue_queue (
+        clk                    ,
+        rst                    ,
+        flush: csr_redirect_valid,
+
+        squash     : rob_rollback_request     ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
+
+        dispatch_valid   : load_dispatch_valid      ,
+        dispatch_ready   : load_dispatch_ready      ,
+        dispatch_data    : load_dispatch_data       ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
+
+        wakeup0_valid: alu_write_valid  ,
+        wakeup0_pdst : alu_write_addr   ,
+        wakeup1_valid: loadu_write_valid,
+        wakeup1_pdst : loadu_write_addr ,
+        wakeup2_valid: mdu_write_valid  ,
+        wakeup2_pdst : mdu_write_addr   ,
+        wakeup3_valid: csru_write_valid ,
+        wakeup3_pdst : csru_write_addr  ,
+
+        issue_valid: load_issue_valid,
+        issue_ready: load_issue_ready,
+        issue_data : load_issue_data ,
+
+        oldest_valid: loadu_oldest_valid,
+        oldest_data : loadu_oldest_data ,
+    );
+
+    // Store/AMO用Issue Queue。アドレス・データを保持するSQ/store bufferではない。
+    inst store_iq: issue_queue (
+        clk                    ,
+        rst                    ,
+        flush: csr_redirect_valid,
+
+        squash     : rob_rollback_request     ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
+
+        dispatch_valid   : store_dispatch_valid     ,
+        dispatch_ready   : store_dispatch_ready     ,
+        dispatch_data    : store_dispatch_data      ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
+
+        wakeup0_valid: alu_write_valid  ,
+        wakeup0_pdst : alu_write_addr   ,
+        wakeup1_valid: loadu_write_valid,
+        wakeup1_pdst : loadu_write_addr ,
+        wakeup2_valid: mdu_write_valid  ,
+        wakeup2_pdst : mdu_write_addr   ,
+        wakeup3_valid: csru_write_valid ,
+        wakeup3_pdst : csru_write_addr  ,
+
+        issue_valid: store_issue_valid,
+        issue_ready: store_issue_ready,
+        issue_data : store_issue_data ,
+
+        oldest_valid: storeu_oldest_valid,
+        oldest_data : storeu_oldest_data ,
+    );
+
+    inst mdu_iq: issue_queue #(
+        ENTRY_COUNT: 8,
+        INDEX_WIDTH: 3,
     ) (
-        clk                   ,
-        rst                   ,
-        flush : control_hazard,
-        wready: memq_wready   ,
-        wvalid: memq_wvalid   ,
-        wdata : memq_wdata    ,
-        rready: memq_rready   ,
-        rvalid: memq_rvalid   ,
-        rdata : memq_rdata    ,
+        clk                    ,
+        rst                    ,
+        flush: csr_redirect_valid,
+
+        squash     : rob_rollback_request     ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
+
+        dispatch_valid   : mdu_dispatch_valid        ,
+        dispatch_ready   : mdu_dispatch_ready        ,
+        dispatch_data    : mdu_dispatch_data         ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
+
+        wakeup0_valid: alu_write_valid  ,
+        wakeup0_pdst : alu_write_addr   ,
+        wakeup1_valid: loadu_write_valid,
+        wakeup1_pdst : loadu_write_addr ,
+        wakeup2_valid: mdu_write_valid  ,
+        wakeup2_pdst : mdu_write_addr   ,
+        wakeup3_valid: csru_write_valid ,
+        wakeup3_pdst : csru_write_addr  ,
+
+        issue_valid: mdu_issue_valid,
+        issue_ready: mdu_issue_ready,
+        issue_data : mdu_issue_data ,
+
+        oldest_valid: mdu_oldest_valid,
+        oldest_data : mdu_oldest_data ,
+    );
+
+    inst csr_iq: issue_queue (
+        clk                    ,
+        rst                    ,
+        flush: csr_redirect_valid,
+
+        squash     : rob_rollback_request     ,
+        squash_head_idx: rob_rollback_request_head_idx,
+        squash_idx : rob_rollback_request_idx ,
+
+        dispatch_valid   : csr_dispatch_valid       ,
+        dispatch_ready   : csr_dispatch_ready       ,
+        dispatch_data    : csr_dispatch_data        ,
+        dispatch_rs1_ready: dispatch_rs1_ready,
+        dispatch_rs2_ready: dispatch_rs2_ready,
+
+        wakeup0_valid: alu_write_valid  ,
+        wakeup0_pdst : alu_write_addr   ,
+        wakeup1_valid: loadu_write_valid,
+        wakeup1_pdst : loadu_write_addr ,
+        wakeup2_valid: mdu_write_valid  ,
+        wakeup2_pdst : mdu_write_addr   ,
+        wakeup3_valid: csru_write_valid ,
+        wakeup3_pdst : csru_write_addr  ,
+
+        issue_ready: csr_issue_ready,
+        issue_valid: csr_issue_valid,
+        issue_data : csr_issue_data ,
+
+        oldest_valid: csru_oldest_valid,
+        oldest_data : csru_oldest_data ,
     );
 
     inst rob: reorder_buffer #(
-        DATA_TYPE: rob_entry_type,
-        WIDTH    : ROB_WIDTH     ,
+        DATA_TYPE: RobEntry,
+        WIDTH    : ROB_INDEX_WIDTH     ,
     ) (
         clk  ,
         rst  ,
-        // トラップはROB先頭でのみ受理するため、ここで全破棄できる
-        flush: csru_raise_trap,
+        // トラップはROB先頭で受理する。全破棄時のRMT/Free List復元は未実装。
+        flush: csr_redirect_valid,
 
         allocate_valid: rob_allocate_valid,
         allocate_ready: rob_allocate_ready,
         allocate_done : rob_allocate_done ,
         allocate_data : rob_allocate_data ,
-        allocate_tag  : rob_allocate_tag  ,
+        allocate_idx  : rob_allocate_idx  ,
 
-        complete_valid: rob_complete_valid,
-        complete_tag  : rob_complete_tag  ,
-        complete_data : rob_complete_data ,
+        complete0_valid: alu_complete     ,
+        complete0_idx  : alu_issue_data.rob_idx,
+
+        complete1_valid: loadu_complete || storeu_complete,
+        complete1_idx  : memu_active_entry.rob_idx        ,
+
+        complete2_valid: mdu_complete            ,
+        complete2_idx  : mdu_active_entry.rob_idx,
+
+        complete3_valid: csru_complete            ,
+        complete3_idx  : csru_active_entry.rob_idx,
 
         commit_valid: rob_commit_valid,
         commit_ready: rob_commit_ready,
         commit_data : rob_commit_data ,
 
         head_valid: rob_head_valid,
-        head_tag  : rob_head_tag  ,
+        head_idx  : rob_head_idx  ,
 
-        query1_tag : rob_query1_tag ,
-        query1_done: rob_query1_done,
-        query1_data: rob_query1_data,
+        rollback_start: rob_rollback_start,
+        rollback_idx  : rob_rollback_idx  ,
+        rollback_valid: rob_rollback_valid,
+        rollback_ready: rob_rollback_ready,
+        rollback_data : rob_rollback_data ,
+        rollback_busy : rob_rollback_busy ,
+    );
 
-        query2_tag : rob_query2_tag ,
-        query2_done: rob_query2_done,
-        query2_data: rob_query2_data,
+    inst flist: free_list (
+        clk                 ,
+        rst                 ,
+        rready: flist_rready,
+        rvalid: flist_rvalid,
+        rdata : flist_rdata ,
+        wready: flist_wready,
+        wvalid: flist_wvalid,
+        wdata : flist_wdata ,
+    );
+
+    inst rmt: register_mapping_table (
+        clk                         ,
+        rst                         ,
+        flush      : rmt_flush      ,
+        read1_addr : rmt_read1_addr ,
+        read1_data : rmt_read1_data ,
+        read2_addr : rmt_read2_addr ,
+        read2_data : rmt_read2_data ,
+        write_valid: rmt_write_valid,
+        write_addr : rmt_write_addr ,
+        write_data : rmt_write_data ,
+        write_old  : rmt_write_old  ,
+    );
+
+    inst prf: physical_register_file (
+        clk                            ,
+        rst                            ,
+        read1_addr  : alu_read1_addr   ,
+        read1_data  : alu_read1_data   ,
+        read2_addr  : alu_read2_addr   ,
+        read2_data  : alu_read2_data   ,
+        read3_addr  : loadu_read_addr  ,
+        read3_data  : loadu_read_data  ,
+        read4_addr  : storeu_read1_addr,
+        read4_data  : storeu_read1_data,
+        read5_addr  : storeu_read2_addr,
+        read5_data  : storeu_read2_data,
+        read6_addr  : mdu_read1_addr   ,
+        read6_data  : mdu_read1_data   ,
+        read7_addr  : mdu_read2_addr   ,
+        read7_data  : mdu_read2_data   ,
+        read8_addr  : csru_read_addr   ,
+        read8_data  : csru_read_data   ,
+        write1_valid: csru_write_valid ,
+        write1_addr : csru_write_addr  ,
+        write1_data : csru_write_data  ,
+        write2_valid: loadu_write_valid,
+        write2_addr : loadu_write_addr ,
+        write2_data : loadu_write_data ,
+        write3_valid: mdu_write_valid  ,
+        write3_addr : mdu_write_addr   ,
+        write3_data : mdu_write_data   ,
+        write4_valid: alu_write_valid  ,
+        write4_addr : alu_write_addr   ,
+        write4_data : alu_write_data   ,
     );
 }

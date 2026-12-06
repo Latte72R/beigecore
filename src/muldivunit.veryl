@@ -191,7 +191,7 @@ module muldivunit (
 }
 
 module mulunit #(
-    param WIDTH: u32 = 0,
+    param WIDTH: u32 = 64,
 ) (
     clk   : input  clock           ,
     rst   : input  reset           ,
@@ -320,7 +320,7 @@ module mulunit #(
 }
 
 module divunit #(
-    param WIDTH: u32 = 0,
+    param WIDTH: u32 = 64,
 ) (
     clk      : input  clock       ,
     rst      : input  reset       ,

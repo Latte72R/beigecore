@@ -1,3 +1,8 @@
+# コマンドラインで-jが指定されていなければ全CPUを使用する
+ifeq ($(filter -j% --jobs%,$(MAKEFLAGS)),)
+MAKEFLAGS += -j$(shell nproc)
+endif
+
 PROJECT := core
 SIM_TOP := top
 
@@ -25,11 +30,12 @@ KONATA_LOG ?= results/konata.log
 KONATA_RAW ?= results/konata.raw
 
 SYNTH_TOP ?= top
-SYNTH_PARTS ?= core inst_fetcher amounit mmio_controller aclint_memory uart16550
-TIMING_PATHS ?= 3
+SYNTH_PARTS ?= top
+TIMING_PATHS ?= 1
 
 RV_TEST_DIR ?= test/share/riscv-tests
-RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64ua-p- rv64uc-p-
+# rv64ua-p- は除外
+RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64uc-p-
 RV_TEST_EXCLUDE ?= ma_data
 
 BOOTROM_HEX := bootrom.hex

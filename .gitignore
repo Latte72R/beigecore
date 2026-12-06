@@ -12,6 +12,7 @@ obj_dir*
 results/
 
 # Others
+docs/
 .agents/
 .codex/
 .cache/

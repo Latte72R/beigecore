@@ -57,4 +57,31 @@ package corectrl {
         return ctrl.itype == InstType::B;
     }
 
+    struct RenamedInstruction {
+        addr       : Addr         ,
+        bits       : Inst         ,
+        ctrl       : InstCtrl     ,
+        imm        : UIntX        ,
+        expt       : ExceptionInfo,
+        pred_taken : logic        ,
+        pred_target: Addr         ,
+        prs1   : PhysReg      ,
+        prs2   : PhysReg      ,
+        pdst    : PhysReg      ,
+        stale_pdst   : PhysReg      ,
+        rob_idx    : RobIndex       ,
+        uses_rs1   : logic        ,
+        uses_rs2   : logic        ,
+    }
+
+    struct RobEntry {
+        addr      : Addr         ,
+        bits      : Inst         ,
+        ctrl      : InstCtrl     ,
+        ldst   : ArchReg      ,
+        pdst   : PhysReg      ,
+        stale_pdst  : PhysReg      ,
+        expt      : ExceptionInfo,
+        raise_trap: logic        ,
+    }
 }
