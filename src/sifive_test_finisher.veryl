@@ -1,0 +1,25 @@
+import eei::*;
+
+module sifive_test_finisher (
+    clk     : input   clock        ,
+    rst     : input   reset        ,
+    membus  : modport Membus::slave,
+    poweroff: output  logic        ,
+) {
+    assign membus.ready = 1;
+    assign membus.rdata = 0;
+
+    always_ff {
+        if_reset {
+            membus.rvalid = 0;
+            poweroff      = 0;
+        } else {
+            membus.rvalid = membus.valid;
+
+            if membus.valid && membus.wen && membus.addr == 0 && membus.wmask == 8'h0f && membus.wdata[31:0]
+                == 32'h5555 {
+                poweroff = 1;
+            }
+        }
+    }
+}

@@ -29,5 +29,6 @@ module top_tang (
         uart_tx_valid   : _      ,
         uart_tx_ready   : 1      ,
         uart_tx_data    : _      ,
+        poweroff        : _      ,
     );
 }

@@ -20,6 +20,7 @@ module top #(
     uart_tx_valid   : output logic   ,
     uart_tx_ready   : input  logic   ,
     uart_tx_data    : output logic<8>,
+    poweroff        : output logic   ,
 ) {
     // アドレスをデータ単位でのアドレスに変換する
     function addr_to_memaddr::<DATA_WIDTH: u32, ADDR_WIDTH: u32> (
@@ -62,6 +63,15 @@ module top #(
         rst                 ,
         membus: uart_membus ,
         uart  : uart_backend,
+    );
+
+    inst syscon_membus: Membus;
+
+    inst syscon: sifive_test_finisher (
+        clk                    ,
+        rst                    ,
+        membus  : syscon_membus,
+        poweroff               ,
     );
 
     let i_select_rom: logic = MMAP_ROM_BEGIN <= i_membus.addr && i_membus.addr <= MMAP_ROM_END;
@@ -168,6 +178,7 @@ module top #(
         dbg_membus                    ,
         aclint_membus                 ,
         uart_membus                   ,
+        syscon_membus                 ,
     );
 
     inst amou: amounit (
