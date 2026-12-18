@@ -76,6 +76,7 @@ module inst_decoder (
             OP_OP_IMM, OP_OP_IMM_32: imm_i,
             OP_BRANCH              : imm_b,
             OP_STORE               : imm_s,
+            OP_AMO                 : 0,
             default                : 'x,
         };
 
