@@ -509,8 +509,8 @@ module core (
     var branch_taken: logic;
     inst alu_bru: brunit (
         funct3: alu_issue_data.ctrl.funct3,
-        op1   : alu_op1                   ,
-        op2   : alu_op2                   ,
+        op1   : alu_read1_data            ,
+        op2   : alu_read2_data            ,
         take  : branch_taken              ,
     );
 
