@@ -767,9 +767,9 @@ module core (
         store_issue_ready = store_issue_fire;
         csr_issue_ready   = csr_issue_fire;
 
-        loadu_write_valid = loadu_complete && memu_active_entry.ctrl.is_load && memu_active_entry.bits[11:7] != 0;
-        loadu_write_addr  = if memu_active_is_load ? memu_active_entry.pdst : 0;
-        loadu_write_data  = if memu_active_is_load ? memu_result : 0;
+        loadu_write_valid = memu_complete && memu_active_entry.ctrl.rwb_en && memu_active_entry.bits[11:7] != 0;
+        loadu_write_addr  = memu_active_entry.pdst;
+        loadu_write_data  = memu_result;
 
         csru_write_valid = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0;
         csru_write_addr  = csru_active_entry.pdst;
