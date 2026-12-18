@@ -34,8 +34,7 @@ SYNTH_PARTS ?= top
 TIMING_PATHS ?= 1
 
 RV_TEST_DIR ?= share/riscv-tests
-# rv64ua-p- は除外
-RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64uc-p-
+RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64uc-p- rv64ua-p-
 RV_TEST_EXCLUDE ?= ma_data
 
 BOOTROM_HEX := test/bootrom.hex

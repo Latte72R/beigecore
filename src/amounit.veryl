@@ -191,7 +191,9 @@ module amounit (
             State::AMOLoadValid, State::AMOStoreReady: {
                 let rdata: UIntX = if state == State::AMOLoadValid ? master.rdata : zaamo_fetched_data;
                 let wdata: UIntX = gen_amo_wdata(slave_saved, rdata);
-                assign_master(slave_saved.addr, 1, wdata, slave_saved.wmask);
+                if state == State::AMOStoreReady || master.rvalid {
+                    assign_master(slave_saved.addr, 1, wdata, slave_saved.wmask);
+                }
             }
             State::AMOStoreValid: accept_request_comb();
             default             : {}
@@ -267,7 +269,7 @@ module amounit (
                 }
                 State::AMOLoadValid: if master.rvalid {
                     zaamo_fetched_data = master.rdata;
-                    state              = if slave.ready ? State::AMOStoreValid : State::AMOStoreReady;
+                    state              = if master.ready ? State::AMOStoreValid : State::AMOStoreReady;
                 }
                 State::AMOStoreReady: if master.ready {
                     state = State::AMOStoreValid;

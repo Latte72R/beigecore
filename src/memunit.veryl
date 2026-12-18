@@ -80,6 +80,11 @@ module memunit (
             default: 'x,
         };
 
+        // SCはメモリデータの代わりに成否を返す
+        if req_is_amo && req_amoop == AMOOp::SC {
+            rdata = D;
+        }
+
         // stall判定
         stall = valid
             & case state {
