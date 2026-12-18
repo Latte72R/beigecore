@@ -41,20 +41,20 @@ module inst_fetcher (
         is_rvc: logic,
     }
 
-    var inst_fifo_flush : logic           ;
-    var inst_fifo_wvalid: logic           ;
-    var inst_fifo_wready: logic           ;
+    var inst_fifo_flush : logic         ;
+    var inst_fifo_wvalid: logic         ;
+    var inst_fifo_wready: logic         ;
     var inst_fifo_wdata : inst_fifo_type;
     var inst_fifo_rdata : inst_fifo_type;
-    var inst_fifo_rready: logic           ;
-    var inst_fifo_rvalid: logic           ;
+    var inst_fifo_rready: logic         ;
+    var inst_fifo_rvalid: logic         ;
 
     inst inst_fifo: fifo #(
         DATA_TYPE: inst_fifo_type,
-        WIDTH    : 2               ,
+        WIDTH    : 2             ,
     ) (
-        clk                       ,
-        rst                       ,
+        clk                     ,
+        rst                     ,
         flush : inst_fifo_flush ,
         wready: inst_fifo_wready,
         wvalid: inst_fifo_wvalid,
@@ -127,9 +127,9 @@ module inst_fetcher (
         let rdata : logic<MEMBUS_DATA_WIDTH> = fetch_fifo_rdata.bits;
         let offset: logic<3>                 = extract_pc_offset;
 
-        fetch_fifo_rready  = 0;
-        inst_fifo_wvalid = 0;
-        inst_fifo_wdata  = 0;
+        fetch_fifo_rready = 0;
+        inst_fifo_wvalid  = 0;
+        inst_fifo_wdata   = 0;
 
         if !core_if.is_redirect && fetch_fifo_rvalid {
             if offset == 6 {
@@ -142,7 +142,7 @@ module inst_fetcher (
                     inst_fifo_wdata.is_rvc = 0;
                 } else {
                     if rvcc_is_rvc {
-                        fetch_fifo_rready        = inst_fifo_wready;
+                        fetch_fifo_rready      = inst_fifo_wready;
                         inst_fifo_wvalid       = 1;
                         inst_fifo_wdata.addr   = {raddr[msb:3], offset};
                         inst_fifo_wdata.is_rvc = 1;
@@ -153,7 +153,7 @@ module inst_fetcher (
                     }
                 }
             } else {
-                fetch_fifo_rready        = inst_fifo_wready && !rvcc_is_rvc && offset == 4;
+                fetch_fifo_rready      = inst_fifo_wready && !rvcc_is_rvc && offset == 4;
                 inst_fifo_wvalid       = 1;
                 inst_fifo_wdata.addr   = {raddr[msb:3], offset};
                 inst_fifo_wdata.is_rvc = rvcc_is_rvc;
@@ -175,10 +175,10 @@ module inst_fetcher (
     always_comb {
         inst_fifo_flush  = core_if.is_redirect;
         inst_fifo_rready = core_if.rready;
-        core_if.rvalid     = inst_fifo_rvalid;
-        core_if.raddr      = inst_fifo_rdata.addr;
-        core_if.rdata      = inst_fifo_rdata.bits;
-        core_if.is_rvc     = inst_fifo_rdata.is_rvc;
+        core_if.rvalid   = inst_fifo_rvalid;
+        core_if.raddr    = inst_fifo_rdata.addr;
+        core_if.rdata    = inst_fifo_rdata.bits;
+        core_if.is_rvc   = inst_fifo_rdata.is_rvc;
 
     }
 
