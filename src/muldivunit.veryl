@@ -216,7 +216,6 @@ module mulunit #(
 
     var partial_sum  : logic<WIDTH * 2>;
     var partial_carry: logic<WIDTH * 2>;
-    var add_count    : logic<7>        ;
 
     // 16 partial products and the carry-save accumulator are reduced to
     // two operands without propagating carries between bits.
@@ -288,7 +287,6 @@ module mulunit #(
             result       = 0;
             result_sum   = 0;
             result_carry = 0;
-            add_count    = 0;
             op1zext      = 0;
             op2zext      = 0;
         } else {
@@ -298,7 +296,6 @@ module mulunit #(
                     result       = 0;
                     result_sum   = 0;
                     result_carry = 0;
-                    add_count    = 0;
                     op1zext      = {1'b0 repeat WIDTH, op1};
                     op2zext      = {1'b0 repeat WIDTH, op2};
                 }
@@ -310,7 +307,6 @@ module mulunit #(
                     result_carry =   partial_carry;
                     op1zext      <<= STEP;
                     op2zext      >>= STEP;
-                    add_count    +=  STEP as 7;
                 }
                 State::Finish : state = State::Idle;
                 default       : {}
