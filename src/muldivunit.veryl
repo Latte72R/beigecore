@@ -302,7 +302,7 @@ module mulunit #(
                     op1zext      = {1'b0 repeat WIDTH, op1};
                     op2zext      = {1'b0 repeat WIDTH, op2};
                 }
-                State::AddLoop: if add_count == WIDTH as 7 {
+                State::AddLoop: if op2zext == 0 {
                     state  = State::Finish;
                     result = result_sum + result_carry;
                 } else {
