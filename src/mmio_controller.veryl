@@ -10,6 +10,7 @@ module mmio_controller (
     dbg_membus   : modport Membus::master,
     aclint_membus: modport Membus::master,
     uart_membus  : modport Membus::master,
+    syscon_membus: modport Membus::master,
 ) {
 
     enum Device {
@@ -19,6 +20,7 @@ module mmio_controller (
         DEBUG,
         ACLINT,
         UART,
+        SYSCON,
     }
 
     // MMIO要求のうち、保存・転送が必要な部分
@@ -50,6 +52,7 @@ module mmio_controller (
         dbg_membus    <> 0;
         aclint_membus <> 0;
         uart_membus   <> 0;
+        syscon_membus <> 0;
     }
 
     // アドレスからデバイスを取得する
@@ -70,6 +73,9 @@ module mmio_controller (
         }
         if MMAP_UART_BEGIN <= addr && addr <= MMAP_UART_END {
             return Device::UART;
+        }
+        if MMAP_SYSCON_BEGIN <= addr && addr <= MMAP_SYSCON_END {
+            return Device::SYSCON;
         }
         return Device::UNKNOWN;
     }
@@ -114,6 +120,13 @@ module mmio_controller (
                 uart_membus.wdata = req.wdata;
                 uart_membus.wmask = req.wmask;
             }
+            Device::SYSCON: {
+                syscon_membus.valid = req.valid;
+                syscon_membus.addr  = req.addr - MMAP_SYSCON_BEGIN;
+                syscon_membus.wen   = req.wen;
+                syscon_membus.wdata = req.wdata;
+                syscon_membus.wmask = req.wmask;
+            }
             default: {}
         }
     }
@@ -147,6 +160,10 @@ module mmio_controller (
                 req_core.rvalid = uart_membus.rvalid;
                 req_core.rdata  = uart_membus.rdata;
             }
+            Device::SYSCON: {
+                req_core.rvalid = syscon_membus.rvalid;
+                req_core.rdata  = syscon_membus.rdata;
+            }
             default: {}
         }
     }
@@ -161,6 +178,7 @@ module mmio_controller (
             Device::DEBUG : return dbg_membus.ready;
             Device::ACLINT: return aclint_membus.ready;
             Device::UART  : return uart_membus.ready;
+            Device::SYSCON: return syscon_membus.ready;
             default       : {}
         }
 
@@ -177,6 +195,7 @@ module mmio_controller (
             Device::DEBUG : return dbg_membus.rvalid;
             Device::ACLINT: return aclint_membus.rvalid;
             Device::UART  : return uart_membus.rvalid;
+            Device::SYSCON: return syscon_membus.rvalid;
             default       : {}
         }
 

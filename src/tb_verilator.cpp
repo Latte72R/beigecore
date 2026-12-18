@@ -189,6 +189,11 @@ int main(int argc, char **argv) {
       dut->uart_rx_data = uart_rx_queue.empty() ? 0 : uart_rx_queue.front();
 
       dut->eval();
+
+      if (dut->poweroff) {
+        std::puts("system poweroff");
+        break;
+      }
     }
 
     const bool uart_rx_fire =
