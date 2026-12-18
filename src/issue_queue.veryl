@@ -10,16 +10,16 @@ module issue_queue #(
     flush: input logic,
 
     // branch mispredictによる若い命令の削除
-    squash     : input logic ,
+    squash         : input logic   ,
     squash_head_idx: input RobIndex, // 現在のROB head tag
-    squash_idx : input RobIndex, // mispredict branchのROB tag
+    squash_idx     : input RobIndex, // mispredict branchのROB tag
 
     // dispatch
-    dispatch_valid   : input  logic   ,
-    dispatch_ready   : output logic   ,
-    dispatch_data    : input  RenamedInstruction,
-    dispatch_rs1_ready: input  logic   ,
-    dispatch_rs2_ready: input  logic   ,
+    dispatch_valid    : input  logic             ,
+    dispatch_ready    : output logic             ,
+    dispatch_data     : input  RenamedInstruction,
+    dispatch_rs1_ready: input  logic             ,
+    dispatch_rs2_ready: input  logic             ,
 
     // 実行完了時のPRF Writeback通知によるWakeUp (Select時の先行WakeUpは行わない)
     wakeup0_valid: input logic  ,
@@ -32,22 +32,22 @@ module issue_queue #(
     wakeup3_pdst : input PhysReg,
 
     // issue
-    issue_valid: output logic   ,
-    issue_ready: input  logic   ,
+    issue_valid: output logic             ,
+    issue_ready: input  logic             ,
     issue_data : output RenamedInstruction,
 
     // program order上で最も古いentry
     // operandがentry_readyでなくてもmemory依存判定に使用する
-    oldest_valid: output logic   ,
+    oldest_valid: output logic             ,
     oldest_data : output RenamedInstruction,
 ) {
     // entry[0]が最古，entry[count - 1]が最新
     // 任意entryをissueした後は後続entryを前へ詰める
     struct IssueQueueEntry {
-        valid    : logic   ,
+        valid    : logic             ,
         data     : RenamedInstruction,
-        rs1_ready: logic   ,
-        rs2_ready: logic   ,
+        rs1_ready: logic             ,
+        rs2_ready: logic             ,
     }
 
     type Index = logic<INDEX_WIDTH>    ;
@@ -55,14 +55,14 @@ module issue_queue #(
 
     var entries          : IssueQueueEntry [ENTRY_COUNT];
     var entries_next     : IssueQueueEntry [ENTRY_COUNT];
-    var count            : Count                         ;
-    var count_next       : Count                         ;
-    var remove           : logic            [ENTRY_COUNT];
+    var count            : Count                        ;
+    var count_next       : Count                        ;
+    var remove           : logic           [ENTRY_COUNT];
     var compacted_entries: IssueQueueEntry [ENTRY_COUNT];
 
     var selected_valid: logic              ;
     var selected_index: Index              ;
-    var entry_ready         : logic [ENTRY_COUNT];
+    var entry_ready   : logic [ENTRY_COUNT];
 
     always_comb {
         for i in 0..ENTRY_COUNT {
@@ -90,18 +90,18 @@ module issue_queue #(
                 entry_ready[0]: 0,
                 entry_ready[1]: 1,
                 entry_ready[2]: 2,
-                default : 3,
+                default       : 3,
             };
             high_index = switch {
                 entry_ready[4]: 0,
                 entry_ready[5]: 1,
                 entry_ready[6]: 2,
-                default : 3,
+                default       : 3,
             };
 
             selected_valid = ready_low || ready_high;
             selected_index = if ready_low ? {1'b0, low_index} : {1'b1, high_index};
-            issue_valid         = selected_valid;
+            issue_valid    = selected_valid;
 
             // 重要：selected_indexで8:1 MUXを作らない
             issue_data = if ready_low ? low_data : high_data;
@@ -114,7 +114,7 @@ module issue_queue #(
                 entry_ready[0]: 0,
                 entry_ready[1]: 1,
                 entry_ready[2]: 2,
-                default : 3,
+                default       : 3,
             };
 
             issue_valid = selected_valid;
@@ -123,9 +123,9 @@ module issue_queue #(
     }
 
     always_comb {
-        dispatch_ready       = count != ENTRY_COUNT as Count || (issue_valid && issue_ready);
-        oldest_valid = count != 0;
-        oldest_data  = entries[0].data;
+        dispatch_ready = count != ENTRY_COUNT as Count || (issue_valid && issue_ready);
+        oldest_valid   = count != 0;
+        oldest_data    = entries[0].data;
     }
 
     // 次状態の更新順序:
@@ -153,7 +153,7 @@ module issue_queue #(
         }
 
         // Issueされたentryまたは分岐予測ミスで取り消す若いentryを削除する
-        let issue_fire       : logic            = issue_valid && issue_ready;
+        let issue_fire       : logic                  = issue_valid && issue_ready;
         let squash_branch_age: logic<ROB_INDEX_WIDTH> = squash_idx - squash_head_idx;
         for i in 0..ENTRY_COUNT {
             remove[i] = (issue_fire && i == (selected_index as u32))
