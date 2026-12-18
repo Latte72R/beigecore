@@ -19,7 +19,7 @@ parser.add_argument("-e", "--extension", default=".bin.hex", help="hex file exte
 parser.add_argument("-d", "--debug_label", default=".tohost", help="debug device label")
 parser.add_argument("-o", "--output_dir", default="results", help="result output directory")
 parser.add_argument("-t", "--time_limit", type=float, default=2, help="limit of execution time. set 0 to nolimit")
-parser.add_argument("--rom", default="bootrom.hex", help="hex file of rom")
+parser.add_argument("--rom", default="test/bootrom.hex", help="hex file of rom")
 
 args = parser.parse_args()
 

@@ -33,12 +33,12 @@ SYNTH_TOP ?= top
 SYNTH_PARTS ?= top
 TIMING_PATHS ?= 1
 
-RV_TEST_DIR ?= test/share/riscv-tests
+RV_TEST_DIR ?= share/riscv-tests
 # rv64ua-p- は除外
 RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64uc-p-
 RV_TEST_EXCLUDE ?= ma_data
 
-BOOTROM_HEX := bootrom.hex
+BOOTROM_HEX := test/bootrom.hex
 
 RISCV_CC ?= riscv64-unknown-elf-gcc
 RISCV_OBJCOPY ?= riscv64-unknown-elf-objcopy
@@ -50,7 +50,7 @@ DEBUG_ELF := $(DEBUG_DIR)/$(DEBUG_NAME).elf
 DEBUG_BIN := $(DEBUG_DIR)/$(DEBUG_NAME).bin
 DEBUG_HEX := $(DEBUG_BIN).hex
 
-COREMARK_DIR ?= test/share/coremark
+COREMARK_DIR ?= share/coremark
 COREMARK_ITERATIONS ?= 1
 COREMARK_CYCLES ?= 0
 COREMARK_DBG_ADDR ?= 0x80001000
@@ -67,7 +67,11 @@ BOOTROM_LINKER := $(VERTOS_DIR)/boot/bootrom.ld
 BEIGECORE_DTS := $(VERTOS_DIR)/platform/beigecore.dts
 BIN2HEX := $(VERTOS_DIR)/tools/bin2hex.py
 
-BOOT_DIR := $(OBJ_DIR)/boot
+OS_SIM_DIR := $(OBJ_DIR)_os
+OS_SIM := $(OS_SIM_DIR)/sim
+
+BOOT_DIR := $(OS_SIM_DIR)/boot
+OS_BOOTROM_HEX := $(BOOT_DIR)/bootrom.hex
 BOOTROM_ELF := $(BOOT_DIR)/bootrom.elf
 BOOTROM_BIN := $(BOOT_DIR)/bootrom.bin
 
@@ -82,9 +86,6 @@ OPENSBI_OS_BUILD := $(abspath $(OBJ_DIR)/opensbi-os)
 OPENSBI_OS_BIN := \
 	$(OPENSBI_OS_BUILD)/platform/generic/firmware/fw_payload.bin
 OPENSBI_OS_HEX := $(OBJ_DIR)/vertos.bin.hex
-
-OS_SIM_DIR := $(OBJ_DIR)_os
-OS_SIM := $(OS_SIM_DIR)/sim
 
 OPENSBI_ARGS := PLATFORM=generic \
 	PLATFORM_RISCV_XLEN=64 \
@@ -111,7 +112,7 @@ $(FILELIST): $(VERYL_SRCS) Veryl.toml Veryl.lock
 
 clean: ## Clean generated files
 	veryl clean
-	rm -rf $(OBJ_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR)
+	rm -rf $(OBJ_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR) $(OS_SIM_DIR)
 
 $(OBJ_DIR)/$(SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 	verilator --cc $(VERILATOR_FLAGS) \
@@ -158,12 +159,12 @@ test: $(OBJ_DIR)/$(SIM) ## Run tests with the built simulator
 	@status=0; \
 	for filter in $(RV_TEST_FILTER); do \
 		echo "== $$filter =="; \
-		python3 test/test.py -r $(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
+		python3 test/test.py --rom $(BOOTROM_HEX) -r $(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
 			-o results/$$filter $(OBJ_DIR)/$(SIM) $(RV_TEST_DIR) $$filter || status=$$?; \
 	done; \
 	exit $$status
 
-debug: $(DEBUG_SIM) ## Build and run FILE (for example: make debug FILE=debug_output.c)
+debug: $(DEBUG_SIM) ## Build and run FILE (for example: make debug FILE=test/debug_output.c)
 	@test -n "$(FILE)" || { \
 		echo "Usage: make debug FILE=<source file>"; \
 		exit 2; \
@@ -223,7 +224,7 @@ $(BOOTROM_ELF): $(BOOTROM_SOURCE) $(BOOTROM_LINKER)
 $(BOOTROM_BIN): $(BOOTROM_ELF)
 	$(RISCV_OBJCOPY) $< -O binary $@
 
-$(BOOTROM_HEX): $(BOOTROM_BIN) $(BIN2HEX)
+$(OS_BOOTROM_HEX): $(BOOTROM_BIN) $(BIN2HEX)
 	python3 $(BIN2HEX) 8 $< > $@
 
 $(BEIGECORE_DTB): $(BEIGECORE_DTS)
@@ -248,7 +249,7 @@ $(OPENSBI_OS_HEX): $(OPENSBI_OS_BIN) $(BIN2HEX)
 
 .PHONY: vertos-kernel os-image run-os
 
-os-image: $(BOOTROM_HEX) $(OPENSBI_OS_HEX)
+os-image: $(OS_BOOTROM_HEX) $(OPENSBI_OS_HEX)
 
 run-os: $(OS_SIM) os-image
-	$(OS_SIM) $(BOOTROM_HEX) $(OPENSBI_OS_HEX)
+	$(OS_SIM) $(OS_BOOTROM_HEX) $(OPENSBI_OS_HEX)

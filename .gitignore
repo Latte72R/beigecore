@@ -3,7 +3,6 @@
 target
 dependencies
 core.f
-bootrom.hex
 
 # Verilator
 obj_dir*

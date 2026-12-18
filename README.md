@@ -29,5 +29,5 @@ make synth   # タイミング・面積レポートを生成
 単独の C プログラムは，次のようにクロスコンパイルして実行できます．
 
 ```sh
-make debug FILE=debug_output.c
+make debug FILE=test/debug_output.c
 ```
