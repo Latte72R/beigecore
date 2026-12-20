@@ -23,17 +23,17 @@ module core (
     var rob_head_valid: logic   ;
     var rob_head_idx  : RobIndex;
 
-    var rob_rollback_start: logic   ;
-    var rob_rollback_idx  : RobIndex;
     var rob_rollback_valid: logic   ;
     var rob_rollback_ready: logic   ;
     var rob_rollback_data : RobEntry;
     var rob_rollback_busy : logic   ;
 
-    var rob_rollback_request         : logic   ;
-    var rob_rollback_request_idx     : RobIndex;
-    var rob_rollback_request_head_idx: RobIndex;
-    var rob_rollback_request_pc      : Addr    ;
+    var rob_rollback_request : logic   ;
+    var rob_rollback_stop_idx: RobIndex;
+
+    var mispredict_squash         : logic   ;
+    var mispredict_squash_idx     : RobIndex;
+    var mispredict_squash_head_idx: RobIndex;
 
     let rob_rollback_fire       : logic = rob_rollback_valid && rob_rollback_ready;
     let rob_rollback_restores_rd: logic = rob_rollback_fire && rob_rollback_data.ctrl.rwb_en
@@ -196,18 +196,19 @@ module core (
     var csru_read_addr   : PhysReg;
     var csru_read_data   : UIntX  ;
 
-    var alu_write_valid  : logic  ;
-    var alu_write_addr   : PhysReg;
-    var alu_write_data   : UIntX  ;
-    var loadu_write_valid: logic  ;
-    var loadu_write_addr : PhysReg;
-    var loadu_write_data : UIntX  ;
-    var mdu_write_valid  : logic  ;
-    var mdu_write_addr   : PhysReg;
-    var mdu_write_data   : UIntX  ;
-    var csru_write_valid : logic  ;
-    var csru_write_addr  : PhysReg;
-    var csru_write_data  : UIntX  ;
+    var alu_write_valid        : logic  ;
+    var alu_write_addr         : PhysReg;
+    var alu_write_data         : UIntX  ;
+    var loadu_write_valid      : logic  ;
+    var loadu_write_addr       : PhysReg;
+    var loadu_write_data       : UIntX  ;
+    var mdu_write_valid        : logic  ;
+    var mdu_write_addr         : PhysReg;
+    var mdu_write_data         : UIntX  ;
+    var csru_write_valid       : logic  ;
+    var csru_write_addr        : PhysReg;
+    var csru_write_data        : UIntX  ;
+    var csru_exception_redirect: logic  ;
 
     var alu_oldest_valid   : logic             ;
     var alu_oldest_data    : RenamedInstruction;
@@ -355,7 +356,7 @@ module core (
             ids_pre_is_csr   : csr_dispatch_ready,
             default          : alu_dispatch_ready,
         };
-        i_membus.rready = !rob_rollback_busy && !rob_rollback_start && !serializing_inst_pending && rob_allocate_ready
+        i_membus.rready = !rob_rollback_busy && !rob_rollback_request && !serializing_inst_pending && rob_allocate_ready
             && dispatch_target_ready && rename_ready && (!unresolved_branch || !ids_is_spec_branch)
             && !csr_redirect_request;
 
@@ -572,8 +573,8 @@ module core (
             mdu_busy         = 1;
             mdu_active_entry = mdu_issue_data;
             mdu_killed       = 0;
-        } else if rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
-            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
+        } else if mispredict_squash && mdu_busy && (mdu_active_entry.rob_idx - mispredict_squash_head_idx)
+            >: (mispredict_squash_idx - mispredict_squash_head_idx) {
             // branchより若い実行中MDU命令をsquashする
             // 演算は止めず結果だけを破棄する
             mdu_killed = 1;
@@ -652,8 +653,8 @@ module core (
             memu_active_addr    = storeu_read1_data + store_issue_data.imm;
             memu_active_rs2     = storeu_read2_data;
             memu_killed         = 0;
-        } else if rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
-            >: (rob_rollback_request_idx - rob_rollback_request_head_idx) {
+        } else if mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
+            >: (mispredict_squash_idx - mispredict_squash_head_idx) {
             // branchより若い実行中MEMU命令をsquashする
             // 演算は止めず結果だけを破棄する
             memu_killed = 1;
@@ -744,11 +745,11 @@ module core (
 
         // 既にkill済みまたはこのcycleにrollback対象になった場合は演算結果をPRF/ROBへ送らない
         let mdu_killed_now : logic = mdu_killed
-            || (rob_rollback_request && mdu_busy && (mdu_active_entry.rob_idx - rob_rollback_request_head_idx)
-                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
+            || (mispredict_squash && mdu_busy && (mdu_active_entry.rob_idx - mispredict_squash_head_idx)
+                >: (mispredict_squash_idx - mispredict_squash_head_idx));
         let memu_killed_now: logic = memu_killed
-            || (rob_rollback_request && memu_active && (memu_active_entry.rob_idx - rob_rollback_request_head_idx)
-                >: (rob_rollback_request_idx - rob_rollback_request_head_idx));
+            || (mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
+                >: (mispredict_squash_idx - mispredict_squash_head_idx));
 
         // killされた命令は完了扱いにしない
         mdu_complete  = mdu_response_done && !mdu_killed_now;
@@ -771,9 +772,11 @@ module core (
         loadu_write_addr  = memu_active_entry.pdst;
         loadu_write_data  = memu_result;
 
-        csru_write_valid = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0;
-        csru_write_addr  = csru_active_entry.pdst;
-        csru_write_data  = csru_result;
+        csru_write_valid        = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0
+            && !csru_raise_trap;
+        csru_write_addr         = csru_active_entry.pdst;
+        csru_write_data         = csru_result;
+        csru_exception_redirect = csru_complete && csru_raise_trap && !csru_trap_return;
 
         mdu_write_valid = mdu_complete && mdu_active_entry.ctrl.rwb_en && mdu_active_entry.bits[11:7] != 0;
         mdu_write_addr  = mdu_active_entry.pdst;
@@ -793,25 +796,26 @@ module core (
         recovery_redirect_valid = mispredict_redirect || csr_redirect_request;
         csr_redirect_valid      = csr_redirect_request;
 
-        rob_rollback_start = rob_rollback_request;
-        rob_rollback_idx   = rob_rollback_request_idx;
-
         recovery_redirect_pc = if csr_redirect_request ? csru_trap_vector : branch_actual_next_pc;
     }
 
     always_ff {
         if_reset {
-            rob_rollback_request          = 0;
-            rob_rollback_request_idx      = 0;
-            rob_rollback_request_head_idx = 0;
-            rob_rollback_request_pc       = 0;
+            rob_rollback_request       = 0;
+            rob_rollback_stop_idx      = 0;
+            mispredict_squash          = 0;
+            mispredict_squash_idx      = 0;
+            mispredict_squash_head_idx = 0;
         } else {
-            rob_rollback_request = mispredict_redirect;
+            rob_rollback_request = mispredict_redirect || csru_exception_redirect;
+            mispredict_squash    = mispredict_redirect;
 
-            if mispredict_redirect {
-                rob_rollback_request_idx      = alu_issue_data.rob_idx;
-                rob_rollback_request_head_idx = rob_head_idx;
-                rob_rollback_request_pc       = branch_actual_next_pc;
+            if csru_exception_redirect {
+                rob_rollback_stop_idx = csru_active_entry.rob_idx;
+            } else if mispredict_redirect {
+                rob_rollback_stop_idx      = alu_issue_data.rob_idx + 1;
+                mispredict_squash_idx      = alu_issue_data.rob_idx;
+                mispredict_squash_head_idx = rob_head_idx;
             }
         }
     }
@@ -862,7 +866,7 @@ module core (
 
     always_comb {
         // ROB先頭の完成済み命令をプログラム順にCommitする
-        rob_commit_ready = !rob_rollback_busy && !rob_rollback_start;
+        rob_commit_ready = !rob_rollback_busy && !rob_rollback_request;
 
         // Free Listはrollback優先
         flist_wvalid = rob_rollback_restores_rd || commit_free_stale_pdst;
@@ -1010,9 +1014,9 @@ module core (
         rst                      ,
         flush: csr_redirect_valid,
 
-        squash         : rob_rollback_request         ,
-        squash_head_idx: rob_rollback_request_head_idx,
-        squash_idx     : rob_rollback_request_idx     ,
+        squash         : mispredict_squash         ,
+        squash_head_idx: mispredict_squash_head_idx,
+        squash_idx     : mispredict_squash_idx     ,
 
         dispatch_valid    : alu_dispatch_valid,
         dispatch_ready    : alu_dispatch_ready,
@@ -1043,9 +1047,9 @@ module core (
         rst                      ,
         flush: csr_redirect_valid,
 
-        squash         : rob_rollback_request         ,
-        squash_head_idx: rob_rollback_request_head_idx,
-        squash_idx     : rob_rollback_request_idx     ,
+        squash         : mispredict_squash         ,
+        squash_head_idx: mispredict_squash_head_idx,
+        squash_idx     : mispredict_squash_idx     ,
 
         dispatch_valid    : load_dispatch_valid,
         dispatch_ready    : load_dispatch_ready,
@@ -1076,9 +1080,9 @@ module core (
         rst                      ,
         flush: csr_redirect_valid,
 
-        squash         : rob_rollback_request         ,
-        squash_head_idx: rob_rollback_request_head_idx,
-        squash_idx     : rob_rollback_request_idx     ,
+        squash         : mispredict_squash         ,
+        squash_head_idx: mispredict_squash_head_idx,
+        squash_idx     : mispredict_squash_idx     ,
 
         dispatch_valid    : store_dispatch_valid,
         dispatch_ready    : store_dispatch_ready,
@@ -1111,9 +1115,9 @@ module core (
         rst                      ,
         flush: csr_redirect_valid,
 
-        squash         : rob_rollback_request         ,
-        squash_head_idx: rob_rollback_request_head_idx,
-        squash_idx     : rob_rollback_request_idx     ,
+        squash         : mispredict_squash         ,
+        squash_head_idx: mispredict_squash_head_idx,
+        squash_idx     : mispredict_squash_idx     ,
 
         dispatch_valid    : mdu_dispatch_valid,
         dispatch_ready    : mdu_dispatch_ready,
@@ -1143,9 +1147,9 @@ module core (
         rst                      ,
         flush: csr_redirect_valid,
 
-        squash         : rob_rollback_request         ,
-        squash_head_idx: rob_rollback_request_head_idx,
-        squash_idx     : rob_rollback_request_idx     ,
+        squash         : mispredict_squash         ,
+        squash_head_idx: mispredict_squash_head_idx,
+        squash_idx     : mispredict_squash_idx     ,
 
         dispatch_valid    : csr_dispatch_valid,
         dispatch_ready    : csr_dispatch_ready,
@@ -1176,8 +1180,6 @@ module core (
     ) (
         clk  ,
         rst  ,
-        // トラップはROB先頭で受理する。全破棄時のRMT/Free List復元は未実装。
-        flush: csr_redirect_valid,
 
         allocate_valid: rob_allocate_valid,
         allocate_ready: rob_allocate_ready,
@@ -1194,8 +1196,8 @@ module core (
         complete2_valid: mdu_complete            ,
         complete2_idx  : mdu_active_entry.rob_idx,
 
-        complete3_valid: csru_complete            ,
-        complete3_idx  : csru_active_entry.rob_idx,
+        complete3_valid: csru_complete && !csru_exception_redirect,
+        complete3_idx  : csru_active_entry.rob_idx                ,
 
         commit_valid: rob_commit_valid,
         commit_ready: rob_commit_ready,
@@ -1204,12 +1206,12 @@ module core (
         head_valid: rob_head_valid,
         head_idx  : rob_head_idx  ,
 
-        rollback_start: rob_rollback_start,
-        rollback_idx  : rob_rollback_idx  ,
-        rollback_valid: rob_rollback_valid,
-        rollback_ready: rob_rollback_ready,
-        rollback_data : rob_rollback_data ,
-        rollback_busy : rob_rollback_busy ,
+        rollback_start   : rob_rollback_request ,
+        rollback_stop_idx: rob_rollback_stop_idx,
+        rollback_valid   : rob_rollback_valid   ,
+        rollback_ready   : rob_rollback_ready   ,
+        rollback_data    : rob_rollback_data    ,
+        rollback_busy    : rob_rollback_busy    ,
     );
 
     inst flist: free_list (
