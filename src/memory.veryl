@@ -15,6 +15,7 @@ module memory::<DATA_WIDTH: u32, ADDR_WIDTH: u32> #(
         // memを初期化する
         if FILEPATH != "" {
             if FILEPATH_IS_ENV {
+                #[ifndef(SYNTHESIS)]
                 $readmemh(util::get_env(FILEPATH), mem);
             } else {
                 $readmemh(FILEPATH, mem);
