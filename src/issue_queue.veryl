@@ -33,8 +33,11 @@ module issue_queue #(
 
     // issue
     issue_valid: output logic             ,
-    issue_ready: input  logic             ,
     issue_data : output RenamedInstruction,
+
+    // 選択中の命令とは独立に、指定されたROBタグの命令を削除する
+    pop_valid  : input logic   ,
+    pop_rob_idx: input RobIndex,
 
     // program order上で最も古いentry
     // operandがentry_readyでなくてもmemory依存判定に使用する
@@ -60,9 +63,7 @@ module issue_queue #(
     var remove           : logic           [ENTRY_COUNT];
     var compacted_entries: IssueQueueEntry [ENTRY_COUNT];
 
-    var selected_valid: logic              ;
-    var selected_index: Index              ;
-    var entry_ready   : logic [ENTRY_COUNT];
+    var entry_ready: logic [ENTRY_COUNT];
 
     always_comb {
         for i in 0..ENTRY_COUNT {
@@ -75,9 +76,6 @@ module issue_queue #(
 
         let ready_high: logic = entry_ready[4] || entry_ready[5] || entry_ready[6] || entry_ready[7];
 
-        var low_index : logic<2>;
-        var high_index: logic<2>;
-
         let low_data01 : RenamedInstruction = if entry_ready[0] ? entries[0].data : entries[1].data;
         let low_data23 : RenamedInstruction = if entry_ready[2] ? entries[2].data : entries[3].data;
         let high_data45: RenamedInstruction = if entry_ready[4] ? entries[4].data : entries[5].data;
@@ -85,45 +83,24 @@ module issue_queue #(
         let low_data   : RenamedInstruction = if entry_ready[0] || entry_ready[1] ? low_data01 : low_data23;
         let high_data  : RenamedInstruction = if entry_ready[4] || entry_ready[5] ? high_data45 : high_data67;
 
-        always_comb {
-            low_index = switch {
-                entry_ready[0]: 0,
-                entry_ready[1]: 1,
-                entry_ready[2]: 2,
-                default       : 3,
-            };
-            high_index = switch {
-                entry_ready[4]: 0,
-                entry_ready[5]: 1,
-                entry_ready[6]: 2,
-                default       : 3,
-            };
-
-            selected_valid = ready_low || ready_high;
-            selected_index = if ready_low ? {1'b0, low_index} : {1'b1, high_index};
-            issue_valid    = selected_valid;
-
-            // 重要：selected_indexで8:1 MUXを作らない
-            issue_data = if ready_low ? low_data : high_data;
-        }
+        assign issue_valid = ready_low || ready_high;
+        assign issue_data  = if ready_low ? low_data : high_data;
     } else {
         always_comb {
-            selected_valid = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
-
-            selected_index = switch {
+            let selected_index: Index = switch {
                 entry_ready[0]: 0,
                 entry_ready[1]: 1,
                 entry_ready[2]: 2,
                 default       : 3,
             };
 
-            issue_valid = selected_valid;
+            issue_valid = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
             issue_data  = entries[selected_index].data;
         }
     }
 
     always_comb {
-        dispatch_ready = count != ENTRY_COUNT as Count || (issue_valid && issue_ready);
+        dispatch_ready = count != ENTRY_COUNT as Count || pop_valid;
         oldest_valid   = count != 0;
         oldest_data    = entries[0].data;
     }
@@ -153,10 +130,9 @@ module issue_queue #(
         }
 
         // Issueされたentryまたは分岐予測ミスで取り消す若いentryを削除する
-        let issue_fire       : logic                  = issue_valid && issue_ready;
         let squash_branch_age: logic<ROB_INDEX_WIDTH> = squash_idx - squash_head_idx;
         for i in 0..ENTRY_COUNT {
-            remove[i] = (issue_fire && i == (selected_index as u32))
+            remove[i] = (pop_valid && entries[i].data.rob_idx == pop_rob_idx)
                 || (squash && entries_next[i].valid && (entries_next[i].data.rob_idx - squash_head_idx)
                     >: squash_branch_age);
         }
