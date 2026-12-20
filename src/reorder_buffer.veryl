@@ -10,7 +10,6 @@ module reorder_buffer #(
     // Rename/Dispatch時にプログラム順でentryを確保する (allocate)
     allocate_valid: input  logic           ,
     allocate_ready: output logic           ,
-    allocate_done : input  logic           ,
     allocate_data : input  DATA_TYPE       ,
     allocate_idx  : output logic    <WIDTH>,
 
@@ -44,10 +43,8 @@ module reorder_buffer #(
     rollback_start   : input logic       ,
     rollback_stop_idx: input logic<WIDTH>,
 
-    rollback_valid: output logic    , // rollback_dataが有効
-    rollback_ready: input  logic    , // core側がRAT/Free Listを復元可能
-    rollback_data : output DATA_TYPE, // 現在復元するROB entry
-    rollback_busy : output logic    , // rollback処理全体が進行中
+    rollback_data: output DATA_TYPE, // 現在復元するROB entry
+    rollback_busy: output logic    , // 1の間は毎cycle 1 entryを復元する
 ) {
     if WIDTH <= 1 :invalid_width {
         initial {
@@ -82,8 +79,7 @@ module reorder_buffer #(
             allocate_ready = !rollback_active && (!full || commit_fire);
             allocate_idx   = tail;
 
-            rollback_valid = rollback_busy;
-            rollback_data  = mem[rollback_cursor];
+            rollback_data = mem[rollback_cursor];
         }
 
         #[allow(missing_reset_statement)]
@@ -123,22 +119,19 @@ module reorder_buffer #(
                         rollback_busy = 0;
                     }
                 } else if rollback_busy {
-                    if rollback_valid && rollback_ready {
-                        // cursorのentryを破棄
-                        completed[rollback_cursor] = 0;
-                        tail                       = rollback_cursor;
+                    completed[rollback_cursor] = 0;
+                    tail                       = rollback_cursor;
 
-                        if rollback_cursor == rollback_stop_idx {
-                            rollback_busy = 0;
-                        } else {
-                            rollback_cursor = rollback_cursor - 1;
-                        }
+                    if rollback_cursor == rollback_stop_idx {
+                        rollback_busy = 0;
+                    } else {
+                        rollback_cursor = rollback_cursor - 1;
                     }
                 }
 
                 if allocate_fire {
                     mem[tail]       = allocate_data;
-                    completed[tail] = allocate_done;
+                    completed[tail] = 0;
                     tail            = tail + 1;
                 }
             }

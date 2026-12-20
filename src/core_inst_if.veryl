@@ -6,7 +6,7 @@ interface core_inst_if {
     var rdata             : Inst ;
     var is_rvc            : logic;
     var is_redirect       : logic;
-    var redirect_fetch_now: logic;
+    var pred_fetch_request: logic;
     var redirect_fetch_pc : Addr ;
     var next_pc           : Addr ;
 
@@ -17,7 +17,7 @@ interface core_inst_if {
         rdata             : input ,
         is_rvc            : input ,
         is_redirect       : output, // control hazard
-        redirect_fetch_now: output,
+        pred_fetch_request: output,
         redirect_fetch_pc : output,
         next_pc           : output, // actual next pc
     }
@@ -34,7 +34,7 @@ interface core_inst_if {
         rdata             : output,
         is_rvc            : output,
         is_redirect       : input ,
-        redirect_fetch_now: input ,
+        pred_fetch_request: input ,
         redirect_fetch_pc : input ,
         next_pc           : input ,
     }

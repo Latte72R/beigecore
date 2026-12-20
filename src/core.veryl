@@ -12,7 +12,6 @@ module core (
     // Dispatch時に確保し、実行完了後にプログラム順でCommitするReorder Buffer
     var rob_allocate_valid: logic   ;
     var rob_allocate_ready: logic   ;
-    var rob_allocate_done : logic   ;
     var rob_allocate_data : RobEntry;
     var rob_allocate_idx  : RobIndex;
 
@@ -23,10 +22,8 @@ module core (
     var rob_head_valid: logic   ;
     var rob_head_idx  : RobIndex;
 
-    var rob_rollback_valid: logic   ;
-    var rob_rollback_ready: logic   ;
-    var rob_rollback_data : RobEntry;
-    var rob_rollback_busy : logic   ;
+    var rob_rollback_data: RobEntry;
+    var rob_rollback_busy: logic   ;
 
     var rob_rollback_request : logic   ;
     var rob_rollback_stop_idx: RobIndex;
@@ -35,8 +32,7 @@ module core (
     var mispredict_squash_idx     : RobIndex;
     var mispredict_squash_head_idx: RobIndex;
 
-    let rob_rollback_fire       : logic = rob_rollback_valid && rob_rollback_ready;
-    let rob_rollback_restores_rd: logic = rob_rollback_fire && rob_rollback_data.ctrl.rwb_en
+    let rob_rollback_restores_rd: logic = rob_rollback_busy && rob_rollback_data.ctrl.rwb_en
         && (rob_rollback_data.ldst != 0);
 
 
@@ -48,10 +44,10 @@ module core (
     var csr_redirect           : logic;
     var mispredict_redirect    : logic;
 
-    var pred_redirect_valid : logic;
-    var prediction_fetch_now: logic;
-    var ids_imm             : UIntX;
-    var ids_pred_target     : Addr ;
+    var pred_redirect_valid: logic;
+    var pred_fetch_request : logic;
+    var ids_imm            : UIntX;
+    var ids_pred_target    : Addr ;
 
     let frontend_redirect: logic = recovery_redirect_valid || fencei_redirect || pred_redirect_valid;
     var alu_next_pc      : Addr ;
@@ -60,7 +56,7 @@ module core (
         i_membus.is_redirect = frontend_redirect;
         // 予測fetch要求はEX段の訂正redirectから組合せ的に独立させる
         // 両者が同時ならこの要求は捨てて次サイクルに訂正先を要求する
-        i_membus.redirect_fetch_now = prediction_fetch_now;
+        i_membus.pred_fetch_request = pred_fetch_request;
         i_membus.redirect_fetch_pc  = ids_pred_target;
 
         if recovery_redirect_valid {
@@ -99,9 +95,9 @@ module core (
     let ids_pc: Addr = i_membus.raddr;
 
     always_comb {
-        pred_redirect_valid  = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
-        prediction_fetch_now = dispatch_fire && ids_pred_taken;
-        ids_pred_target      = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
+        pred_redirect_valid = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
+        pred_fetch_request  = dispatch_fire && ids_pred_taken;
+        ids_pred_target     = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
     }
 
     inst decoder: inst_decoder (
@@ -223,7 +219,6 @@ module core (
     var load_dispatch_data : RenamedInstruction;
     var load_issue_data    : RenamedInstruction;
     var load_issue_fire    : logic             ;
-    var loadu_complete     : logic             ;
 
     var store_dispatch_ready: logic             ;
     var store_dispatch_valid: logic             ;
@@ -232,20 +227,17 @@ module core (
     var store_dispatch_data : RenamedInstruction;
     var store_issue_data    : RenamedInstruction;
     var store_issue_fire    : logic             ;
-    var storeu_complete     : logic             ;
 
-    var memu_active        : logic             ;
-    var memu_active_is_load: logic             ;
-    var memu_active_entry  : RenamedInstruction;
-    var memu_active_addr   : Addr              ;
-    var memu_active_rs2    : UIntX             ;
+    var memu_active      : logic             ;
+    var memu_active_entry: RenamedInstruction;
+    var memu_active_addr : Addr              ;
+    var memu_active_rs2  : UIntX             ;
 
     var memu_input_ctrl   : InstCtrl;
     var memu_input_addr   : Addr    ;
     var memu_input_rs2    : UIntX   ;
     var memu_result       : UIntX   ;
     var memu_complete     : logic   ;
-    var memu_done         : logic   ;
     var memu_response_done: logic   ;
     var memu_killed       : logic   ;
 
@@ -361,7 +353,6 @@ module core (
         dispatch_data.prs1        = rmt_read1_data;
         dispatch_data.prs2        = rmt_read2_data;
         dispatch_data.pdst        = rename_pdst;
-        dispatch_data.stale_pdst  = rename_stale_pdst;
         dispatch_data.rob_idx     = rob_allocate_idx;
         dispatch_data.pred_taken  = ids_pred_taken;
         dispatch_data.pred_target = ids_pred_target;
@@ -389,15 +380,12 @@ module core (
 
         // === ROB allocate (dispatch 時) ===
         rob_allocate_valid           = dispatch_fire;
-        rob_allocate_done            = 0;
         rob_allocate_data.addr       = ids_pc;
         rob_allocate_data.bits       = ids_inst_bits;
         rob_allocate_data.ctrl       = ids_ctrl;
         rob_allocate_data.ldst       = ids_ldst;
         rob_allocate_data.pdst       = rename_pdst;
         rob_allocate_data.stale_pdst = rename_stale_pdst;
-        rob_allocate_data.expt       = ids_expt;
-        rob_allocate_data.raise_trap = 0;
     }
 
     always_comb {
@@ -597,7 +585,7 @@ module core (
         rs2   : memu_input_rs2                                    ,
         rdata : memu_result                                       ,
         stall : _                                                 ,
-        done  : memu_done                                         ,
+        done  : memu_response_done                                ,
         membus: d_membus                                          ,
     );
 
@@ -605,39 +593,35 @@ module core (
 
     always_ff {
         if_reset {
-            memu_active         = 0;
-            memu_active_is_load = 0;
-            memu_active_entry   = '0;
-            memu_active_addr    = 0;
-            memu_active_rs2     = 0;
-            memu_killed         = 0;
+            memu_active       = 0;
+            memu_active_entry = '0;
+            memu_active_addr  = 0;
+            memu_active_rs2   = 0;
+            memu_killed       = 0;
         } else if csr_redirect {
-            memu_active         = 0;
-            memu_active_is_load = 0;
-            memu_active_entry   = '0;
-            memu_active_addr    = 0;
-            memu_active_rs2     = 0;
-            memu_killed         = 0;
+            memu_active       = 0;
+            memu_active_entry = '0;
+            memu_active_addr  = 0;
+            memu_active_rs2   = 0;
+            memu_killed       = 0;
         } else if memu_response_done {
             // killされた命令でもMEMU自体は完了させて解放する
             memu_active = 0;
             memu_killed = 0;
         } else if load_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
-            memu_active         = 1;
-            memu_active_is_load = 1;
-            memu_active_entry   = load_issue_data;
-            memu_active_addr    = loadu_read_data + load_issue_data.imm;
-            memu_active_rs2     = 0;
-            memu_killed         = 0;
+            memu_active       = 1;
+            memu_active_entry = load_issue_data;
+            memu_active_addr  = loadu_read_data + load_issue_data.imm;
+            memu_active_rs2   = 0;
+            memu_killed       = 0;
         } else if store_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
-            memu_active         = 1;
-            memu_active_is_load = 0;
-            memu_active_entry   = store_issue_data;
-            memu_active_addr    = storeu_read1_data + store_issue_data.imm;
-            memu_active_rs2     = storeu_read2_data;
-            memu_killed         = 0;
+            memu_active       = 1;
+            memu_active_entry = store_issue_data;
+            memu_active_addr  = storeu_read1_data + store_issue_data.imm;
+            memu_active_rs2   = storeu_read2_data;
+            memu_killed       = 0;
         } else if mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
             >: (mispredict_squash_idx - mispredict_squash_head_idx) {
             // branchより若い実行中MEMU命令をsquashする
@@ -724,24 +708,21 @@ module core (
         alu_complete = alu_issue_fire;
 
         // 内部の演算が完了したか
-        mdu_response_done  = mdu_active && mdu_result_valid;
-        memu_response_done = memu_done;
+        mdu_response_done = mdu_active && mdu_result_valid;
 
         // 既にkill済みまたはこのcycleにrollback対象になった場合は演算結果をPRF/ROBへ送らない
-        let mdu_killed_now : logic = mdu_killed
+        let mdu_kill_effective : logic = mdu_killed
             || (mispredict_squash && mdu_active && (mdu_active_entry.rob_idx - mispredict_squash_head_idx)
                 >: (mispredict_squash_idx - mispredict_squash_head_idx));
-        let memu_killed_now: logic = memu_killed
+        let memu_kill_effective: logic = memu_killed
             || (mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
                 >: (mispredict_squash_idx - mispredict_squash_head_idx));
 
         // killされた命令は完了扱いにしない
-        mdu_complete  = mdu_response_done && !mdu_killed_now;
-        memu_complete = memu_response_done && !memu_killed_now;
+        mdu_complete  = mdu_response_done && !mdu_kill_effective;
+        memu_complete = memu_response_done && !memu_kill_effective;
 
-        loadu_complete  = memu_complete && memu_active_is_load;
-        storeu_complete = memu_complete && !memu_active_is_load;
-        csru_complete   = csru_active;
+        csru_complete = csru_active;
     }
 
     always_comb {
@@ -778,9 +759,7 @@ module core (
         csr_redirect        = csru_complete && csru_raise_trap;
 
         recovery_redirect_valid = mispredict_redirect || csr_redirect;
-        csr_redirect            = csr_redirect;
-
-        recovery_redirect_pc = if csr_redirect ? csru_trap_vector : branch_actual_next_pc;
+        recovery_redirect_pc    = if csr_redirect ? csru_trap_vector : branch_actual_next_pc;
     }
 
     always_ff {
@@ -791,6 +770,15 @@ module core (
             mispredict_squash_idx      = 0;
             mispredict_squash_head_idx = 0;
         } else {
+            #[ifndef(SYNTHESIS)]
+            block {
+                if rob_rollback_busy && rob_rollback_request {
+                    $fatal(1, "Overlapping ROB rollback requests");
+                }
+                if flist_wvalid && !flist_wready {
+                    $fatal(1, "Free List cannot accept returned physical register");
+                }
+            }
             rob_rollback_request = mispredict_redirect || csr_exception_redirect;
             mispredict_squash    = mispredict_redirect;
 
@@ -813,15 +801,14 @@ module core (
         if_reset {
             minstret = 0;
         } else {
-            if rob_commit_fire && !rob_commit_data.raise_trap {
+            if rob_commit_fire {
                 minstret += 1;
             }
         }
     }
 
     // rdを書き換えた命令のCommitで、上書き前の物理レジスタを解放する
-    let commit_free_stale_pdst: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.ldst != 0
-        && !rob_commit_data.raise_trap;
+    let commit_free_stale_pdst: logic = rob_commit_fire && rob_commit_data.ctrl.rwb_en && rob_commit_data.ldst != 0;
 
     // serializing_inst_pending := 制御結果がまだ確定していない命令が存在する
     always_ff {
@@ -859,8 +846,6 @@ module core (
         } else {
             flist_wdata = rob_commit_data.stale_pdst;
         }
-
-        rob_rollback_ready = 1;
     }
 
     ///////////////////////////////// Pipeline trace /////////////////////////////////
@@ -897,7 +882,7 @@ module core (
                         alu_issue_data.bits,
                     );
                 }
-                if loadu_complete || storeu_complete {
+                if memu_complete {
                     $display(
                         "K\t%0d\tC\t%0d\t%h\t%h",
                         trace_cycle,
@@ -1167,15 +1152,14 @@ module core (
 
         allocate_valid: rob_allocate_valid,
         allocate_ready: rob_allocate_ready,
-        allocate_done : rob_allocate_done ,
         allocate_data : rob_allocate_data ,
         allocate_idx  : rob_allocate_idx  ,
 
         complete0_valid: alu_complete          ,
         complete0_idx  : alu_issue_data.rob_idx,
 
-        complete1_valid: loadu_complete || storeu_complete,
-        complete1_idx  : memu_active_entry.rob_idx        ,
+        complete1_valid: memu_complete            ,
+        complete1_idx  : memu_active_entry.rob_idx,
 
         complete2_valid: mdu_complete            ,
         complete2_idx  : mdu_active_entry.rob_idx,
@@ -1192,8 +1176,6 @@ module core (
 
         rollback_start   : rob_rollback_request ,
         rollback_stop_idx: rob_rollback_stop_idx,
-        rollback_valid   : rob_rollback_valid   ,
-        rollback_ready   : rob_rollback_ready   ,
         rollback_data    : rob_rollback_data    ,
         rollback_busy    : rob_rollback_busy    ,
     );
