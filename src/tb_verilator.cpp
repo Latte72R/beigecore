@@ -7,7 +7,6 @@
 #include <deque>
 #include <fcntl.h>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <signal.h>
 #include <stdlib.h>
@@ -139,24 +138,6 @@ int main(int argc, char **argv) {
     while (*input != '\0')
       uart_rx_queue.push_back(static_cast<unsigned char>(*input++));
   }
-
-#ifdef TEST_MODE
-  fs::path dump_path = ram_file_path;
-  dump_path.replace_extension("");
-  dump_path.replace_extension(".dump");
-
-  std::ifstream dump(dump_path);
-  std::string line;
-  while (std::getline(dump, line)) {
-    std::size_t tohost_pos = line.find("<tohost>");
-    if (tohost_pos != std::string::npos) {
-      std::size_t addr_pos = line.rfind('#', tohost_pos);
-      dut->test_tohost_addr =
-          std::stoull(line.substr(addr_pos + 1), nullptr, 16);
-      break;
-    }
-  }
-#endif
 
   // reset
   dut->clk = 0;

@@ -5,9 +5,8 @@
 import eei::*;
 
 module register_mapping_table (
-    clk  : input clock,
-    rst  : input reset,
-    flush: input logic, // TODO: トラップ時の復元は未実装。この入力は現在未使用。
+    clk: input clock,
+    rst: input reset,
 
     // 読み出し
     read1_addr: input  ArchReg, // rs1
