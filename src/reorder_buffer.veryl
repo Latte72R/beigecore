@@ -4,9 +4,8 @@ module reorder_buffer #(
     param DATA_TYPE: type = logic,
     param WIDTH    : u32  = 2    ,
 ) (
-    clk  : input clock,
-    rst  : input reset,
-    flush: input logic,
+    clk: input clock,
+    rst: input reset,
 
     // Rename/Dispatch時にプログラム順でentryを確保する (allocate)
     allocate_valid: input  logic           ,
@@ -41,9 +40,9 @@ module reorder_buffer #(
     head_valid: output logic       ,
     head_idx  : output logic<WIDTH>,
 
-    // rollback_idxより若いentryをyoungestから順に取り除く
-    rollback_start: input logic       ,
-    rollback_idx  : input logic<WIDTH>,
+    // youngestからrollback_stop_idx自身まで順に取り除く
+    rollback_start   : input logic       ,
+    rollback_stop_idx: input logic<WIDTH>,
 
     rollback_valid: output logic    , // rollback_dataが有効
     rollback_ready: input  logic    , // core側がRAT/Free Listを復元可能
@@ -63,8 +62,6 @@ module reorder_buffer #(
 
         // ROB末尾からrollback境界へ向かって走査する現在位置
         var rollback_cursor: Ptr;
-        // rollback_idx自身は残すため最後に破棄するのはその次のentry
-        let rollback_stop_idx: Ptr = rollback_idx + 1 as Ptr;
         // 開始cycleを含めallocateとcommitを停止する
         let rollback_active: logic = rollback_start || rollback_busy;
 
@@ -98,59 +95,51 @@ module reorder_buffer #(
                 rollback_cursor = 0;
                 rollback_busy   = 0;
             } else {
-                if flush {
-                    head = 0;
-                    tail = 0;
+                // completion更新はrollback開始cycleでも受理する
+                if complete0_valid {
+                    completed[complete0_idx] = 1;
+                }
+                if complete1_valid {
+                    completed[complete1_idx] = 1;
+                }
+                if complete2_valid {
+                    completed[complete2_idx] = 1;
+                }
+                if complete3_valid {
+                    completed[complete3_idx] = 1;
+                }
+                if commit_fire {
+                    completed[head] = 0;
+                    head            = head + 1;
+                }
 
-                    rollback_cursor = 0;
-                    rollback_busy   = 0;
-                } else {
-                    // completion更新はrollback開始cycleでも受理する
-                    if complete0_valid {
-                        completed[complete0_idx] = 1;
+                if rollback_start {
+                    // tailは次の空きslotなので、youngestはtail-1
+                    if tail != rollback_stop_idx {
+                        rollback_cursor = tail - 1;
+                        rollback_busy   = 1;
+                    } else {
+                        // branchより若い命令がない
+                        rollback_busy = 0;
                     }
-                    if complete1_valid {
-                        completed[complete1_idx] = 1;
-                    }
-                    if complete2_valid {
-                        completed[complete2_idx] = 1;
-                    }
-                    if complete3_valid {
-                        completed[complete3_idx] = 1;
-                    }
-                    if commit_fire {
-                        completed[head] = 0;
-                        head            = head + 1;
-                    }
+                } else if rollback_busy {
+                    if rollback_valid && rollback_ready {
+                        // cursorのentryを破棄
+                        completed[rollback_cursor] = 0;
+                        tail                       = rollback_cursor;
 
-                    if rollback_start {
-                        // tailは次の空きslotなので、youngestはtail-1
-                        if tail != rollback_stop_idx {
-                            rollback_cursor = tail - 1;
-                            rollback_busy   = 1;
-                        } else {
-                            // branchより若い命令がない
+                        if rollback_cursor == rollback_stop_idx {
                             rollback_busy = 0;
-                        }
-                    } else if rollback_busy {
-                        if rollback_valid && rollback_ready {
-                            // cursorのentryを破棄
-                            completed[rollback_cursor] = 0;
-                            tail                       = rollback_cursor;
-
-                            if rollback_cursor == rollback_stop_idx {
-                                rollback_busy = 0;
-                            } else {
-                                rollback_cursor = rollback_cursor - 1;
-                            }
+                        } else {
+                            rollback_cursor = rollback_cursor - 1;
                         }
                     }
+                }
 
-                    if allocate_fire {
-                        mem[tail]       = allocate_data;
-                        completed[tail] = allocate_done;
-                        tail            = tail + 1;
-                    }
+                if allocate_fire {
+                    mem[tail]       = allocate_data;
+                    completed[tail] = allocate_done;
+                    tail            = tail + 1;
                 }
             }
         }
