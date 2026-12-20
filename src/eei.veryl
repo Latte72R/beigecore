@@ -62,6 +62,42 @@ package eei {
     const MMAP_SYSCON_BEGIN: Addr = 'h0010_0000 as Addr;
     const MMAP_SYSCON_END  : Addr = MMAP_SYSCON_BEGIN + 'hfff as Addr;
 
+    enum Device {
+        UNKNOWN,
+        RAM,
+        ROM,
+        DEBUG,
+        ACLINT,
+        UART,
+        SYSCON,
+    }
+
+    // アドレスからデバイスを取得する
+    function get_device (
+        addr    : input Addr,
+        dbg_addr: input Addr,
+    ) -> Device {
+        if dbg_addr <= addr && addr <= dbg_addr + 7 {
+            return Device::DEBUG;
+        }
+        if MMAP_ROM_BEGIN <= addr && addr <= MMAP_ROM_END {
+            return Device::ROM;
+        }
+        if addr >= MMAP_RAM_BEGIN {
+            return Device::RAM;
+        }
+        if MMAP_ACLINT_BEGIN <= addr && addr <= MMAP_ACLINT_END {
+            return Device::ACLINT;
+        }
+        if MMAP_UART_BEGIN <= addr && addr <= MMAP_UART_END {
+            return Device::UART;
+        }
+        if MMAP_SYSCON_BEGIN <= addr && addr <= MMAP_SYSCON_END {
+            return Device::SYSCON;
+        }
+        return Device::UNKNOWN;
+    }
+
     // pc on reset
     const INITIAL_PC: Addr = MMAP_ROM_BEGIN;
 

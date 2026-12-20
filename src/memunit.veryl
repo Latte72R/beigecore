@@ -3,6 +3,7 @@ import corectrl::*;
 module memunit (
     clk   : input   clock               ,
     rst   : input   reset               ,
+    retry : input   logic               ,
     valid : input   logic               ,
     ctrl  : input   InstCtrl            , // 命令のInstCtrl
     addr  : input   Addr                , // アクセスするアドレス
@@ -36,7 +37,7 @@ module memunit (
 
     always_comb {
         // メモリアクセス
-        membus.valid  = state == State::WaitReady;
+        membus.valid  = state == State::WaitReady && !retry;
         membus.addr   = req_addr;
         membus.wen    = req_wen;
         membus.wdata  = req_wdata;
@@ -108,7 +109,7 @@ module memunit (
             req_rl     = 0;
             req_funct3 = 0;
         } else {
-            if !valid {
+            if !valid || retry {
                 state = State::Init;
             } else {
                 case state {

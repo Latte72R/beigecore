@@ -187,6 +187,7 @@ module top #(
     );
 
     inst c: core (
+        DBG_ADDR: MMAP_DBG_ADDR  ,
         clk                      ,
         rst                      ,
         i_membus: i_membus_core  ,

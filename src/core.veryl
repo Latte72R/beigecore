@@ -2,6 +2,7 @@ import eei::*;
 import corectrl::*;
 
 module core (
+    DBG_ADDR: input   Addr                ,
     clk     : input   clock               ,
     rst     : input   reset               ,
     i_membus: modport core_inst_if::master,
@@ -205,7 +206,6 @@ module core (
     var storeu_oldest_data : RenamedInstruction;
     var alu_dispatch_ready : logic             ;
     var alu_dispatch_valid : logic             ;
-    var alu_issue_ready    : logic             ;
     var alu_issue_valid    : logic             ;
     var alu_dispatch_data  : RenamedInstruction;
     var alu_issue_data     : RenamedInstruction;
@@ -214,7 +214,7 @@ module core (
 
     var load_dispatch_ready: logic             ;
     var load_dispatch_valid: logic             ;
-    var load_issue_ready   : logic             ;
+    var load_pop_valid     : logic             ;
     var load_issue_valid   : logic             ;
     var load_dispatch_data : RenamedInstruction;
     var load_issue_data    : RenamedInstruction;
@@ -222,7 +222,6 @@ module core (
 
     var store_dispatch_ready: logic             ;
     var store_dispatch_valid: logic             ;
-    var store_issue_ready   : logic             ;
     var store_issue_valid   : logic             ;
     var store_dispatch_data : RenamedInstruction;
     var store_issue_data    : RenamedInstruction;
@@ -243,7 +242,6 @@ module core (
 
     var mdu_dispatch_ready: logic             ;
     var mdu_dispatch_valid: logic             ;
-    var mdu_issue_ready   : logic             ;
     var mdu_issue_valid   : logic             ;
     var mdu_dispatch_data : RenamedInstruction;
     var mdu_issue_data    : RenamedInstruction;
@@ -255,7 +253,6 @@ module core (
 
     var csr_dispatch_ready    : logic             ;
     var csr_dispatch_valid    : logic             ;
-    var csr_issue_ready       : logic             ;
     var csr_issue_valid       : logic             ;
     var csr_dispatch_data     : RenamedInstruction;
     var csr_issue_data        : RenamedInstruction;
@@ -426,7 +423,6 @@ module core (
     // *_issue_fire 実行ユニットへ命令を発行する
     // *_done      実行ユニットの処理結果が有効
     // *_complete  ROB completeポートを獲得
-    // *_issue_ready キューから命令を取り出す
 
     ///////////////////////////////// ALU / Branch Execution /////////////////////////////////
 
@@ -503,7 +499,7 @@ module core (
     always_comb {
         alu_next_pc = alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4);
 
-        alu_write_valid = alu_writes_rd && alu_issue_ready;
+        alu_write_valid = alu_writes_rd && alu_issue_fire;
         alu_write_addr  = alu_issue_data.pdst;
         alu_write_data  = alu_writeback_data;
     }
@@ -556,6 +552,9 @@ module core (
 
     ///////////////////////////////// Load/Store Execution /////////////////////////////////
 
+    let load_addr : Addr = loadu_read_data + load_issue_data.imm;
+    let store_addr: Addr = storeu_read1_data + store_issue_data.imm;
+
     always_comb {
         memu_input_ctrl = '0;
         memu_input_addr = 0;
@@ -567,18 +566,35 @@ module core (
             memu_input_rs2  = memu_active_rs2;
         } else if load_issue_fire {
             memu_input_ctrl = load_issue_data.ctrl;
-            memu_input_addr = loadu_read_data + load_issue_data.imm;
+            memu_input_addr = load_addr;
             memu_input_rs2  = 0;
         } else if store_issue_fire {
             memu_input_ctrl = store_issue_data.ctrl;
-            memu_input_addr = storeu_read1_data + store_issue_data.imm;
+            memu_input_addr = store_addr;
             memu_input_rs2  = storeu_read2_data;
+        }
+    }
+
+    // MEMU投入と並行して判定し、許可したLoadだけ次サイクルにIQから取り除く。
+    let load_device : Device = get_device(load_addr, DBG_ADDR);
+    let load_at_head: logic  = rob_head_valid && rob_head_idx == load_issue_data.rob_idx;
+    var retry_load  : logic ;
+
+    always_ff {
+        if_reset {
+            retry_load     = 0;
+            load_pop_valid = 0;
+        } else {
+            let allowed       : logic = load_at_head || load_device == Device::RAM || load_device == Device::ROM;
+            retry_load     = load_issue_fire && !allowed;
+            load_pop_valid = load_issue_fire && allowed;
         }
     }
 
     inst memu: memunit (
         clk   : clk                                               ,
         rst   : rst                                               ,
+        retry : retry_load                                        ,
         valid : memu_active || load_issue_fire || store_issue_fire,
         ctrl  : memu_input_ctrl                                   ,
         addr  : memu_input_addr                                   ,
@@ -604,22 +620,22 @@ module core (
             memu_active_addr  = 0;
             memu_active_rs2   = 0;
             memu_killed       = 0;
-        } else if memu_response_done {
-            // killされた命令でもMEMU自体は完了させて解放する
+        } else if memu_response_done || retry_load {
+            // 再試行するLoadはバス要求を出さずIQに残す
             memu_active = 0;
             memu_killed = 0;
         } else if load_issue_fire {
-            // Issue Queueから取り出した命令をMEMU内で保持する
+            // Loadはアドレス判定が終わるまでIQにも残る
             memu_active       = 1;
             memu_active_entry = load_issue_data;
-            memu_active_addr  = loadu_read_data + load_issue_data.imm;
+            memu_active_addr  = load_addr;
             memu_active_rs2   = 0;
             memu_killed       = 0;
         } else if store_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
             memu_active       = 1;
             memu_active_entry = store_issue_data;
-            memu_active_addr  = storeu_read1_data + store_issue_data.imm;
+            memu_active_addr  = store_addr;
             memu_active_rs2   = storeu_read2_data;
             memu_killed       = 0;
         } else if mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
@@ -687,15 +703,14 @@ module core (
         <: (load_issue_data.rob_idx - rob_head_idx);
 
     // Select: issue_queueのissue_validはソースレジスタがreadyなentryを示す
-    // Issue: issue_fireが成立すると演算器へ投入し、Issue Queueから取り除く
-    let load_candidate : logic = load_issue_valid && !load_has_older_store;
+    // 取り消されるLoadをMEMUに投入しない。
+    let load_candidate : logic = load_issue_valid && !load_has_older_store && !mispredict_squash && !csr_redirect;
     let store_candidate: logic = store_issue_valid && storeu_at_head;
 
     always_comb {
         // Storeはprecise state維持のためROB先頭のみ
         store_issue_fire = !memu_active && store_candidate;
-        // プログラム順で古いStoreがないLoadは、ROB先頭になる前でも実行可能
-        load_issue_fire = !memu_active && !store_issue_fire && load_candidate;
+        load_issue_fire  = !memu_active && !store_issue_fire && load_candidate;
         // MDUがidleなら実行開始・継続
         mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_active;
         // CSRはROB先頭かつoperand readyなら実行
@@ -726,13 +741,7 @@ module core (
     }
 
     always_comb {
-        // Issue Queueのdequeueと、実行完了時のPRF Writeback (Commitとは別)
-        alu_issue_ready   = alu_issue_fire;
-        mdu_issue_ready   = mdu_issue_fire;
-        load_issue_ready  = load_issue_fire;
-        store_issue_ready = store_issue_fire;
-        csr_issue_ready   = csr_issue_fire;
-
+        // 実行完了時のPRF Writeback (Commitとは別)
         loadu_write_valid = memu_complete && memu_active_entry.ctrl.rwb_en && memu_active_entry.bits[11:7] != 0;
         loadu_write_addr  = memu_active_entry.pdst;
         loadu_write_data  = memu_result;
@@ -772,6 +781,13 @@ module core (
         } else {
             #[ifndef(SYNTHESIS)]
             block {
+                if d_membus.valid && !d_membus.wen {
+                    let device: Device = get_device(d_membus.addr, DBG_ADDR);
+                    if device != Device::RAM && device != Device::ROM
+                        && (!rob_head_valid || memu_active_entry.rob_idx != rob_head_idx) {
+                        $fatal(1, "Speculative MMIO read at %h", d_membus.addr);
+                    }
+                }
                 if rob_rollback_busy && rob_rollback_request {
                     $fatal(1, "Overlapping ROB rollback requests");
                 }
@@ -955,9 +971,9 @@ module core (
         predict_taken: bimodal_pred_taken,
         predict_valid: bimodal_pred_valid,
 
-        update_valid: alu_issue_valid && alu_issue_ready && inst_is_br(alu_issue_data.ctrl),
-        update_pc   : alu_issue_data.addr                                                  ,
-        update_taken: branch_taken                                                         ,
+        update_valid: alu_issue_fire && inst_is_br(alu_issue_data.ctrl),
+        update_pc   : alu_issue_data.addr                              ,
+        update_taken: branch_taken                                     ,
     );
 
     inst btb: branch_target_buffer (
@@ -968,9 +984,9 @@ module core (
         predict_hit   : btb_hit   ,
         predict_target: btb_target,
 
-        update_valid : alu_issue_valid && alu_issue_ready && alu_is_jalr,
-        update_pc    : alu_issue_data.addr                              ,
-        update_target: alu_jalr_target                                  ,
+        update_valid : alu_issue_fire && alu_is_jalr,
+        update_pc    : alu_issue_data.addr          ,
+        update_target: alu_jalr_target              ,
     );
 
     ///////////////////////////////// Issue Queues /////////////////////////////////
@@ -1002,9 +1018,10 @@ module core (
         wakeup3_valid: csru_write_valid ,
         wakeup3_pdst : csru_write_addr  ,
 
-        issue_valid: alu_issue_valid,
-        issue_ready: alu_issue_ready,
-        issue_data : alu_issue_data ,
+        issue_valid: alu_issue_valid       ,
+        issue_data : alu_issue_data        ,
+        pop_valid  : alu_issue_fire        ,
+        pop_rob_idx: alu_issue_data.rob_idx,
 
         oldest_valid: _,
         oldest_data : _,
@@ -1035,9 +1052,10 @@ module core (
         wakeup3_valid: csru_write_valid ,
         wakeup3_pdst : csru_write_addr  ,
 
-        issue_valid: load_issue_valid,
-        issue_ready: load_issue_ready,
-        issue_data : load_issue_data ,
+        issue_valid: load_issue_valid         ,
+        issue_data : load_issue_data          ,
+        pop_valid  : load_pop_valid           ,
+        pop_rob_idx: memu_active_entry.rob_idx,
 
         oldest_valid: _,
         oldest_data : _,
@@ -1068,9 +1086,10 @@ module core (
         wakeup3_valid: csru_write_valid ,
         wakeup3_pdst : csru_write_addr  ,
 
-        issue_valid: store_issue_valid,
-        issue_ready: store_issue_ready,
-        issue_data : store_issue_data ,
+        issue_valid: store_issue_valid       ,
+        issue_data : store_issue_data        ,
+        pop_valid  : store_issue_fire        ,
+        pop_rob_idx: store_issue_data.rob_idx,
 
         oldest_valid: storeu_oldest_valid,
         oldest_data : storeu_oldest_data ,
@@ -1103,9 +1122,10 @@ module core (
         wakeup3_valid: csru_write_valid ,
         wakeup3_pdst : csru_write_addr  ,
 
-        issue_valid: mdu_issue_valid,
-        issue_ready: mdu_issue_ready,
-        issue_data : mdu_issue_data ,
+        issue_valid: mdu_issue_valid       ,
+        issue_data : mdu_issue_data        ,
+        pop_valid  : mdu_issue_fire        ,
+        pop_rob_idx: mdu_issue_data.rob_idx,
 
         oldest_valid: _,
         oldest_data : _,
@@ -1135,9 +1155,10 @@ module core (
         wakeup3_valid: csru_write_valid ,
         wakeup3_pdst : csru_write_addr  ,
 
-        issue_ready: csr_issue_ready,
-        issue_valid: csr_issue_valid,
-        issue_data : csr_issue_data ,
+        issue_valid: csr_issue_valid       ,
+        issue_data : csr_issue_data        ,
+        pop_valid  : csr_issue_fire        ,
+        pop_rob_idx: csr_issue_data.rob_idx,
 
         oldest_valid: _,
         oldest_data : _,
