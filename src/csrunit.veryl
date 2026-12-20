@@ -9,7 +9,6 @@ module csrunit (
     inst_bits  : input   Inst                ,
     ctrl       : input   InstCtrl            ,
     expt_info  : input   ExceptionInfo       ,
-    rd_areg    : input   ArchReg             ,
     csr_addr   : input   logic           <12>,
     rs1_areg   : input   ArchReg             ,
     rs1_data   : input   UIntX               ,

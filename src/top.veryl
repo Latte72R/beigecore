@@ -7,20 +7,18 @@ module top #(
     param ROM_FILEPATH       : string = "ROM_FILE_PATH",
 ) (
     #[ifdef(TEST_MODE)]
-    test_success: output bit,
-    #[ifdef(TEST_MODE)]
-    test_tohost_addr: input  Addr    ,
-    MMAP_DBG_ADDR   : input  Addr    ,
-    clk             : input  clock   ,
-    rst             : input  reset   ,
-    led             : output UIntX   ,
-    uart_rx_valid   : input  logic   ,
-    uart_rx_ready   : output logic   ,
-    uart_rx_data    : input  logic<8>,
-    uart_tx_valid   : output logic   ,
-    uart_tx_ready   : input  logic   ,
-    uart_tx_data    : output logic<8>,
-    poweroff        : output logic   ,
+    test_success : output bit     ,
+    MMAP_DBG_ADDR: input  Addr    ,
+    clk          : input  clock   ,
+    rst          : input  reset   ,
+    led          : output UIntX   ,
+    uart_rx_valid: input  logic   ,
+    uart_rx_ready: output logic   ,
+    uart_rx_data : input  logic<8>,
+    uart_tx_valid: output logic   ,
+    uart_tx_ready: input  logic   ,
+    uart_tx_data : output logic<8>,
+    poweroff     : output logic   ,
 ) {
     // アドレスをデータ単位でのアドレスに変換する
     function addr_to_memaddr::<DATA_WIDTH: u32, ADDR_WIDTH: u32> (

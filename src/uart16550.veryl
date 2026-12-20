@@ -9,7 +9,6 @@ module uart16550 (
     var dll     : logic<8>;
     var dlm     : logic<8>;
     var ier     : logic<8>;
-    var fcr     : logic<8>;
     var lcr     : logic<8>;
     var mcr     : logic<8>;
     var scr     : logic<8>;
@@ -52,7 +51,6 @@ module uart16550 (
             dll           = 0;
             dlm           = 0;
             ier           = 0;
-            fcr           = 0;
             lcr           = 0;
             mcr           = 0;
             scr           = 0;
@@ -73,22 +71,19 @@ module uart16550 (
 
                 if membus.wen && membus.wmask[offset] {
                     case offset {
-                        0: if dlab {
+                        0      : if dlab {
                             dll = write_byte;
                         } else {
                             tx_data  = write_byte;
                             tx_valid = 1;
                         }
-                        1: if dlab {
+                        1      : if dlab {
                             dlm = write_byte;
                         } else {
                             ier = write_byte & 8'h0f;
                         }
-                        2: {
-                            fcr = write_byte;
-                            if write_byte[1] {
-                                rx_valid = 0;
-                            }
+                        2      : if write_byte[1] {
+                            rx_valid = 0;
                         }
                         3      : lcr = write_byte;
                         4      : mcr = write_byte;

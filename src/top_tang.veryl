@@ -16,19 +16,17 @@ module top_tang (
         ROM_FILEPATH       : "Z:/home/latte/core/test/led.hex",
     ) (
         #[ifdef(TEST_MODE)]
-        test_success: _,
-        #[ifdef(TEST_MODE)]
-        test_tohost_addr: 0      ,
-        MMAP_DBG_ADDR   : 0      ,
-        clk                      ,
-        rst                      ,
-        led             : led_top,
-        uart_rx_valid   : 0      ,
-        uart_rx_ready   : _      ,
-        uart_rx_data    : 0      ,
-        uart_tx_valid   : _      ,
-        uart_tx_ready   : 1      ,
-        uart_tx_data    : _      ,
-        poweroff        : _      ,
+        test_success : _      ,
+        MMAP_DBG_ADDR: 0      ,
+        clk                   ,
+        rst                   ,
+        led          : led_top,
+        uart_rx_valid: 0      ,
+        uart_rx_ready: _      ,
+        uart_rx_data : 0      ,
+        uart_tx_valid: _      ,
+        uart_tx_ready: 1      ,
+        uart_tx_data : _      ,
+        poweroff     : _      ,
     );
 }
