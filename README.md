@@ -19,12 +19,19 @@ git submodule update --init --recursive
 ## 使い方
 
 ```sh
-make build   # Verylソースの整形とビルド
-make sim     # Verilatorシミュレータをビルド
-make test    # riscv-tests を実行
-make bench   # CoreMark を実行
-make synth   # タイミング・面積レポートを生成
+make build             # Verylソースの整形とビルド
+make sim               # Verilatorシミュレータをビルド
+make test              # riscv-tests と regression-tests を両方実行
+make riscv-tests       # RISC-V 命令セットのテストのみ実行
+make regression-tests  # 回帰テストのみ実行
+make bench             # CoreMark を実行
+make synth             # タイミング・面積レポートを生成
 ```
+
+テストの実行には Python 3 と pyelftools が必要です．`make regression-tests` では
+[test/regression](test/regression) のゲストを実行し，UART 出力，バス要求，命令の完了とコミットを検査します．
+失敗した番号のログは `obj_dir_regression/<番号>.log` に残ります（例：`1.log`）．
+割り込みは ACLINT と CSR の単体で確認します．VertOS のブート ROM ソースが `../vertos` にない場合は 47 番のみスキップします．
 
 単独の C プログラムは，次のようにクロスコンパイルして実行できます．
 

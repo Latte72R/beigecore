@@ -92,7 +92,9 @@ if __name__ == "__main__":
     for elfpath in dir_walk(args.dir):
         hexpath = elfpath + args.extension
         if not os.path.exists(hexpath):
-            print("SKIP :", elfpath)
+            print("FAIL : missing", hexpath)
+            res_strs.append("FAIL : missing " + hexpath)
+            res_statuses.append(False)
             continue
         dbg_addr = get_section_address(elfpath, args.debug_label)
         f, s = test(dbg_addr, os.path.abspath(args.rom), os.path.abspath(hexpath))
@@ -108,5 +110,5 @@ if __name__ == "__main__":
 
     print(statusText)
 
-    if sum(res_statuses) != len(res_statuses):
+    if not res_statuses or not all(res_statuses):
         exit(1)

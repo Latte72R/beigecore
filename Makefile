@@ -98,7 +98,7 @@ OPENSBI_ARGS := PLATFORM=generic \
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean sim test debug konata bench synth synth-top
+.PHONY: help build clean sim test riscv-tests regression-tests debug konata bench synth synth-top
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "}; /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -111,7 +111,7 @@ $(FILELIST): $(VERYL_SRCS) Veryl.toml Veryl.lock
 
 clean: ## Clean generated files
 	veryl clean
-	rm -rf $(OBJ_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR) $(OS_SIM_DIR)
+	rm -rf $(OBJ_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR) $(OS_SIM_DIR) $(REG_DIR)
 
 $(OBJ_DIR)/$(SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 	verilator --cc $(VERILATOR_FLAGS) \
@@ -154,7 +154,11 @@ $(OS_SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 
 sim: $(OBJ_DIR)/$(SIM) ## Build the Verilator simulator
 
-test: $(OBJ_DIR)/$(SIM) ## Run tests with the built simulator
+test: ## Run riscv-tests followed by regression-tests
+	$(MAKE) riscv-tests
+	$(MAKE) regression-tests
+
+riscv-tests: $(OBJ_DIR)/$(SIM) ## Run the RISC-V ISA tests
 	@status=0; \
 	for filter in $(RV_TEST_FILTER); do \
 		echo "== $$filter =="; \
@@ -252,3 +256,31 @@ os-image: $(OS_BOOTROM_HEX) $(OPENSBI_OS_HEX)
 
 run-os: $(OS_SIM) os-image
 	$(OS_SIM) $(OS_BOOTROM_HEX) $(OPENSBI_OS_HEX)
+
+REG_DIR := $(OBJ_DIR)_regression
+
+regression-tests: $(REG_DIR)/Vcore_top $(REG_DIR)/unit/Vunit ## Run directed regression tests
+	verilator --lint-only -DSYNTHESIS -f $(FILELIST) --top-module core_top
+	@echo "PASS 46 synthesis lint"
+	$(REG_DIR)/unit/Vunit
+	python3 test/regression/run.py $(REG_DIR) $(BOOTROM_HEX) $(RISCV_CC) $(RISCV_OBJCOPY) $(RV_TEST_FILTER)
+ifneq ($(wildcard $(BOOTROM_SOURCE)),)
+	cp $(BOOTROM_HEX) $(REG_DIR)/original.hex
+	$(MAKE) -B BOOT_DIR=$(REG_DIR)/boot $(REG_DIR)/boot/bootrom.hex
+	cmp $(BOOTROM_HEX) $(REG_DIR)/original.hex
+	timeout 120 $(MAKE) debug FILE=test/debug_output.c </dev/null >$(REG_DIR)/debug.log
+	grep -Fx 'Hello,world!' $(REG_DIR)/debug.log
+	@echo "PASS 47 boot ROM isolation"
+else
+	@echo "SKIP 47 missing $(BOOTROM_SOURCE)"
+endif
+
+$(REG_DIR)/Vcore_top: $(FILELIST) $(VERYL_SRCS) $(TB) test/regression/monitor.sv Makefile
+	@mkdir -p $(REG_DIR)
+	+verilator --cc --build -j 4 -DLOG_PIPELINE -f $(FILELIST) test/regression/monitor.sv \
+		--exe $(abspath $(TB)) --top-module core_top --Mdir $(REG_DIR)
+
+$(REG_DIR)/unit/Vunit: $(FILELIST) $(VERYL_SRCS) test/regression/unit.sv Makefile
+	@mkdir -p $(REG_DIR)/unit
+	+verilator --binary --assert -j 4 -f $(FILELIST) test/regression/unit.sv \
+		--top-module unit --Mdir $(REG_DIR)/unit
