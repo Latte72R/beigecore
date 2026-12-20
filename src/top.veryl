@@ -225,6 +225,7 @@ module top #(
                         $finish();
                     }
                 } else {
+                    #[ifndef(SYNTHESIS)]
                     #[ifdef(ENABLE_DEBUG_INPUT)]
                     block {
                         dbg_membus.rdata = util::get_input();

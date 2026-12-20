@@ -10,6 +10,7 @@ embed (inline) sv{{{
         endfunction
     endpackage
 }}}
+#[ifndef(SYNTHESIS)]
 package util {
     function get_env (
         name: input string,
