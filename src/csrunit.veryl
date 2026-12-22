@@ -2,25 +2,37 @@ import eei::*;
 import corectrl::*;
 
 module csrunit (
-    clk        : input   clock               ,
-    rst        : input   reset               ,
-    valid      : input   logic               ,
-    pc         : input   Addr                ,
-    inst_bits  : input   Inst                ,
-    ctrl       : input   InstCtrl            ,
-    expt_info  : input   ExceptionInfo       ,
-    csr_addr   : input   logic           <12>,
-    rs1_areg   : input   ArchReg             ,
-    rs1_data   : input   UIntX               ,
-    can_intr   : input   logic               ,
-    rdata      : output  UIntX               ,
-    mode       : output  PrivMode            ,
-    raise_trap : output  logic               ,
-    trap_vector: output  Addr                ,
-    trap_return: output  logic               ,
-    minstret   : input   UInt64              ,
-    led        : output  UIntX               ,
-    aclint     : modport aclint_if::slave    ,
+    clk: input clock,
+    rst: input reset,
+
+    // CSR / System Instruction
+    valid    : input  logic            ,
+    pc       : input  Addr             ,
+    inst_bits: input  Inst             ,
+    ctrl     : input  InstCtrl         ,
+    expt_info: input  ExceptionInfo    ,
+    csr_addr : input  logic        <12>,
+    rs1_areg : input  ArchReg          ,
+    rs1_data : input  UIntX            ,
+    rdata    : output UIntX            ,
+
+    // Interrupt
+    intr_pending: output logic,
+    intr_accept : input  logic,
+    intr_pc     : input  Addr ,
+
+    // Trap / Privilege
+    raise_trap : output logic   ,
+    trap_vector: output Addr    ,
+    trap_return: output logic   ,
+    mode       : output PrivMode,
+
+    // Retirement
+    minstret: input UInt64,
+
+    // Peripheral
+    led   : output  UIntX           ,
+    aclint: modport aclint_if::slave,
 ) {
     var wmask        : UIntX; // write mask
     var wdata        : UIntX; // write data
@@ -33,8 +45,8 @@ module csrunit (
     let is_mret: logic = inst_bits == 32'h30200073;
     // SRET命令かどうか
     let is_sret: logic = inst_bits == 32'h10200073;
-    // WFI命令かどうか
-    let is_wfi: logic = inst_bits == 32'h10500073;
+    // WFI命令かどうか (現在は NOP と同様の扱い)
+    // let is_wfi: logic = inst_bits == 32'h10500073;
 
     // read masks
     const SSTATUS_RMASK: UIntX = 'h8000_0003_018f_e762;
@@ -156,7 +168,8 @@ module csrunit (
     };
 
     // Interrupt
-    let raise_interrupt : logic    = valid && can_intr && (raise_interrupt_mmode || raise_interrupt_smode);
+    assign intr_pending = raise_interrupt_mmode || raise_interrupt_smode;
+    let raise_interrupt : logic    = intr_accept && intr_pending;
     let interrupt_mode  : PrivMode = if raise_interrupt_mmode ? PrivMode::M : PrivMode::S;
     let interrupt_cause : UIntX    = if raise_interrupt_mmode ? interrupt_cause_mmode : interrupt_cause_smode;
     let interrupt_xtvec : Addr     = if interrupt_mode == PrivMode::M ? mtvec : stvec;
@@ -204,6 +217,7 @@ module csrunit (
     const MIE_WMASK       : UIntX = 'h0000_0000_0000_02aa as UIntX;
     const MCOUNTEREN_WMASK: UIntX = 'h0000_0000_0000_0007 as UIntX;
     const SSTATUS_WMASK   : UIntX = 'h0000_0000_0000_0122 as UIntX;
+    const SIP_WMASK       : UIntX = 'h0000_0000_0000_0002 as UIntX;
     const SIE_WMASK       : UIntX = 'h0000_0000_0000_0222 as UIntX;
     const SCOUNTEREN_WMASK: UIntX = 'h0000_0000_0000_0007 as UIntX;
     const STVEC_WMASK     : UIntX = 'hffff_ffff_ffff_fffd;
@@ -269,6 +283,7 @@ module csrunit (
                 default            : 0,
             },
             2'b01: case csr_addr {
+                CsrAddr::SIP       : SIP_WMASK & mideleg,
                 CsrAddr::SIE       : SIE_WMASK & mideleg,
                 CsrAddr::SCOUNTEREN: SCOUNTEREN_WMASK,
                 CsrAddr::STVEC     : STVEC_WMASK,
@@ -332,92 +347,80 @@ module csrunit (
         } else {
             mcycle  += 1;
             mip_reg |= setssip;
-            if valid {
-                if raise_trap || raise_interrupt {
-                    // トラップが発生したときの処理
-                    if raise_expt || raise_interrupt {
-                        let xepc: Addr = if raise_expt ?
-                            pc
-                        : // exception
-                         if raise_interrupt && is_wfi ?
-                            pc + 4
-                        :
-                            pc
-                        ; // interrupt when wfi / interrupt
-                        if trap_mode_next == PrivMode::M {
-                            mepc   = xepc;
-                            mcause = trap_cause;
-                            mtval  = if raise_expt ? expt_value : 0;
-                            // save mstatus.mie to mstatus.mpie
-                            // and set mstatus.mie = 0
-                            mstatus[7] = mstatus[3];
-                            mstatus[3] = 0;
-                            // save current privilege level to mstatus.mpp
-                            mstatus[12:11] = mode;
-                        } else {
-                            sepc   = xepc;
-                            scause = trap_cause;
-                            if raise_expt {
-                                stval = if raise_expt ? expt_value : 0;
-                            }
-                            // save sstatus.sie to sstatus.spie
-                            // and set sstatus.sie = 0
-                            mstatus[5] = mstatus[1];
-                            mstatus[1] = 0;
-                            // save current privilege mode (S or U) to sstatus.spp
-                            mstatus[8] = mode[0];
-                        }
-                    } else if trap_return {
-                        if is_mret {
-                            // set mstatus.mie = mstatus.mpie
-                            //     mstatus.mpie = 1
-                            mstatus[3] = mstatus[7];
-                            mstatus[7] = 1;
-                            // set mstatus.mpp = U (least privilege level)
-                            mstatus[12:11] = PrivMode::U;
-                        } else if is_sret {
-                            // set sstatus.sie = sstatus.spie
-                            //     sstatus.spie = 1
-                            mstatus[1] = mstatus[5];
-                            mstatus[5] = 1;
-                            // set sstatus.spp = U (least privilege level)
-                            mstatus[8] = 0;
-                        }
+            if raise_trap {
+                // トラップが発生したときの処理
+                if raise_expt || raise_interrupt {
+                    let xepc: Addr = if raise_expt ? pc : intr_pc;
+                    if trap_mode_next == PrivMode::M {
+                        mepc   = xepc;
+                        mcause = trap_cause;
+                        mtval  = if raise_expt ? expt_value : 0;
+                        // save mstatus.mie to mstatus.mpie
+                        // and set mstatus.mie = 0
+                        mstatus[7] = mstatus[3];
+                        mstatus[3] = 0;
+                        // save current privilege level to mstatus.mpp
+                        mstatus[12:11] = mode;
+                    } else {
+                        sepc   = xepc;
+                        scause = trap_cause;
+                        stval  = if raise_expt ? expt_value : 0;
+                        // save sstatus.sie to sstatus.spie
+                        // and set sstatus.sie = 0
+                        mstatus[5] = mstatus[1];
+                        mstatus[1] = 0;
+                        // save current privilege mode (S or U) to sstatus.spp
+                        mstatus[8] = mode[0];
                     }
-                    mode = trap_mode_next;
-                } else {
-                    // CSRの書き込み
-                    if is_wsc {
-                        case csr_addr[9:8] {
-                            2'b11: case csr_addr {
-                                CsrAddr::MSTATUS : mstatus  = validate_mstatus(mstatus, mstatus_wdata);
-                                CsrAddr::MTVEC   : mtvec    = wdata;
-                                CsrAddr::MEDELEG : medeleg  = wdata;
-                                CsrAddr::MIDELEG : mideleg  = wdata;
-                                CsrAddr::MIP     : mip_reg  = (wdata & MIP_WMASK) | setssip;
-                                CsrAddr::MIE     : mie      = wdata;
-                                CsrAddr::MSCRATCH: mscratch = wdata;
-                                CsrAddr::MEPC    : mepc     = wdata;
-                                CsrAddr::MCAUSE  : mcause   = wdata;
-                                CsrAddr::MTVAL   : mtval    = wdata;
-                                default          : {}
-                            }
-                            2'b01: case csr_addr {
-                                CsrAddr::SCOUNTEREN: scounteren = wdata[31:0];
-                                CsrAddr::SSTATUS   : mstatus    = validate_mstatus(mstatus, sstatus_wdata);
-                                CsrAddr::STVEC     : stvec      = wdata;
-                                CsrAddr::SSCRATCH  : sscratch   = wdata;
-                                CsrAddr::SEPC      : sepc       = wdata;
-                                CsrAddr::SCAUSE    : scause     = wdata;
-                                CsrAddr::STVAL     : stval      = wdata;
-                                CsrAddr::SIE       : sie        = wdata;
-                                default            : {}
-                            }
-                            default: case csr_addr {
-                                CsrAddr::LED: led = wdata;
-                                default     : {}
-                            }
-                        }
+                } else if trap_return {
+                    if is_mret {
+                        // set mstatus.mie = mstatus.mpie
+                        //     mstatus.mpie = 1
+                        mstatus[3] = mstatus[7];
+                        mstatus[7] = 1;
+                        // set mstatus.mpp = U (least privilege level)
+                        mstatus[12:11] = PrivMode::U;
+                    } else if is_sret {
+                        // set sstatus.sie = sstatus.spie
+                        //     sstatus.spie = 1
+                        mstatus[1] = mstatus[5];
+                        mstatus[5] = 1;
+                        // set sstatus.spp = U (least privilege level)
+                        mstatus[8] = 0;
+                    }
+                }
+                mode = trap_mode_next;
+            } else if valid && is_wsc {
+                // CSRの書き込み
+                case csr_addr[9:8] {
+                    2'b11: case csr_addr {
+                        CsrAddr::MSTATUS : mstatus  = validate_mstatus(mstatus, mstatus_wdata);
+                        CsrAddr::MTVEC   : mtvec    = wdata;
+                        CsrAddr::MEDELEG : medeleg  = wdata;
+                        CsrAddr::MIDELEG : mideleg  = wdata;
+                        CsrAddr::MIP     : mip_reg  = (wdata & MIP_WMASK) | setssip;
+                        CsrAddr::MIE     : mie      = wdata;
+                        CsrAddr::MSCRATCH: mscratch = wdata;
+                        CsrAddr::MEPC    : mepc     = wdata;
+                        CsrAddr::MCAUSE  : mcause   = wdata;
+                        CsrAddr::MTVAL   : mtval    = wdata;
+                        default          : {}
+                    }
+                    2'b01: case csr_addr {
+                        CsrAddr::SCOUNTEREN: scounteren = wdata[31:0];
+                        CsrAddr::SSTATUS   : mstatus    = validate_mstatus(mstatus, sstatus_wdata);
+                        CsrAddr::STVEC     : stvec      = wdata;
+                        CsrAddr::SSCRATCH  : sscratch   = wdata;
+                        CsrAddr::SEPC      : sepc       = wdata;
+                        CsrAddr::SCAUSE    : scause     = wdata;
+                        CsrAddr::STVAL     : stval      = wdata;
+                        CsrAddr::SIP       : mip_reg    = (mip_reg & ~wmask) | (wdata & wmask) | setssip;
+                        CsrAddr::SIE       : sie        = wdata;
+                        default            : {}
+                    }
+                    default: case csr_addr {
+                        CsrAddr::LED: led = wdata;
+                        default     : {}
                     }
                 }
             }
