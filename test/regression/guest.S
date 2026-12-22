@@ -299,11 +299,13 @@ target:
     csrw stvec, t0
     li t0, DELEGATE
     csrw medeleg, t0
-    la t0, user
+    li t0, ORIGIN << 11
+    csrw mstatus, t0
+    la t0, caller
     csrw mepc, t0
     li a0, 0
     mret
-user:
+caller:
     ecall
     check a0, 1
     j pass
@@ -312,9 +314,9 @@ machine:
     j fail
 supervisor:
     csrr t0, scause
-    check t0, 8
+    check t0, 8 + ORIGIN
     csrr t0, sepc
-    la t1, user
+    la t1, caller
     bne t0, t1, fail
     addi t0, t0, 4
     csrw sepc, t0
@@ -322,9 +324,9 @@ supervisor:
     sret
 #else
     csrr t0, mcause
-    check t0, 8
+    check t0, 8 + ORIGIN
     csrr t0, mepc
-    la t1, user
+    la t1, caller
     bne t0, t1, fail
     addi t0, t0, 4
     csrw mepc, t0

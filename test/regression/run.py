@@ -160,7 +160,7 @@ def check_trace(case, log, params):
     elif case == 29:
         delegated = params["DELEGATE"]
         assert dispatch[pc["supervisor" if delegated else "machine"]][2] == (1 if delegated else 3)
-        assert dispatch[pc["user"]][2] == dispatch[pc["pass"]][2] == 0
+        assert dispatch[pc["caller"]][2] == dispatch[pc["pass"]][2] == params["ORIGIN"]
     elif case == 35:
         assert redirects("CTRL", "forward")[0] < redirects("PRED", "forward")[0]
         assert redirects("PRED", "backward")[0] < redirects("CTRL", "backward")[0]
@@ -200,7 +200,8 @@ if __name__ == "__main__":
         elif case == 11:
             variants = [dict(OFFSET=n) for n in (0, 7)]
         elif case == 29:
-            variants = [dict(DELEGATE=n) for n in (0, 256)]
+            variants = [dict(ORIGIN=mode, DELEGATE=0) for mode in (0, 1, 3)]
+            variants.append(dict(ORIGIN=0, DELEGATE=256))
         elif case == 34:
             variants = [dict(GAP=n) for n in (0, 16)]
         elif case == 40:

@@ -415,10 +415,14 @@ module core (
             ids_expt.value = {1'b0 repeat XLEN - ILEN, ids_inst_bits};
         } else if ids_inst_bits == 32'h00000073 {
             // ECALL
-            ids_expt.valid      = 1;
-            ids_expt.cause      = CsrCause::ENVIRONMENT_CALL_FROM_U_MODE;
-            ids_expt.cause[1:0] = csru_priv_mode;
-            ids_expt.value      = 0;
+            ids_expt.valid = 1;
+            ids_expt.cause = case csru_priv_mode {
+                PrivMode::U: CsrCause::ENVIRONMENT_CALL_FROM_U_MODE,
+                PrivMode::S: CsrCause::ENVIRONMENT_CALL_FROM_S_MODE,
+                PrivMode::M: CsrCause::ENVIRONMENT_CALL_FROM_M_MODE,
+                default    : CsrCause::ILLEGAL_INSTRUCTION,
+            };
+            ids_expt.value = 0;
         } else if ids_inst_bits == 32'h00100073 {
             // EBREAK
             ids_expt.valid = 1;
