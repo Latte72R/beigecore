@@ -49,7 +49,7 @@ module csrunit (
     // let is_wfi: logic = inst_bits == 32'h10500073;
 
     // read masks
-    const SSTATUS_RMASK: UIntX = 'h8000_0003_018f_e762;
+    const SSTATUS_RMASK: UIntX = 64'h8000_0003_018f_e762;
 
     // Machine mode CSR
     let misa      : UIntX  = {2'd2, 1'b0 repeat XLEN - 28, 26'b00000101000001000100000101}; // U, S, M, I, C, A
@@ -205,27 +205,27 @@ module csrunit (
     };
 
     // wmasks
-    const MSTATUS_WMASK   : UIntX = 'h0000_0000_0060_19aa as UIntX;
-    const MTVEC_WMASK     : UIntX = 'hffff_ffff_ffff_fffd;
-    const MEDELEG_WMASK   : UIntX = 'hffff_ffff_fffe_f7ff;
-    const MIDELEG_WMASK   : UIntX = 'h0000_0000_0000_0222 as UIntX;
-    const MSCRATCH_WMASK  : UIntX = 'hffff_ffff_ffff_ffff;
-    const MEPC_WMASK      : UIntX = 'hffff_ffff_ffff_fffe;
-    const MCAUSE_WMASK    : UIntX = 'hffff_ffff_ffff_ffff;
-    const MTVAL_WMASK     : UIntX = 'hffff_ffff_ffff_ffff;
-    const MIP_WMASK       : UIntX = 'h0000_0000_0000_0222 as UIntX;
-    const MIE_WMASK       : UIntX = 'h0000_0000_0000_02aa as UIntX;
-    const MCOUNTEREN_WMASK: UIntX = 'h0000_0000_0000_0007 as UIntX;
-    const SSTATUS_WMASK   : UIntX = 'h0000_0000_0000_0122 as UIntX;
-    const SIP_WMASK       : UIntX = 'h0000_0000_0000_0002 as UIntX;
-    const SIE_WMASK       : UIntX = 'h0000_0000_0000_0222 as UIntX;
-    const SCOUNTEREN_WMASK: UIntX = 'h0000_0000_0000_0007 as UIntX;
-    const STVEC_WMASK     : UIntX = 'hffff_ffff_ffff_fffd;
-    const SSCRATCH_WMASK  : UIntX = 'hffff_ffff_ffff_ffff;
-    const SEPC_WMASK      : UIntX = 'hffff_ffff_ffff_fffe;
-    const SCAUSE_WMASK    : UIntX = 'hffff_ffff_ffff_ffff;
-    const STVAL_WMASK     : UIntX = 'hffff_ffff_ffff_ffff;
-    const LED_WMASK       : UIntX = 'hffff_ffff_ffff_ffff;
+    const MSTATUS_WMASK   : UIntX = 64'h0000_0000_0060_19aa;
+    const MTVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
+    const MEDELEG_WMASK   : UIntX = 64'hffff_ffff_fffe_f7ff;
+    const MIDELEG_WMASK   : UIntX = 64'h0000_0000_0000_0222;
+    const MSCRATCH_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
+    const MEPC_WMASK      : UIntX = 64'hffff_ffff_ffff_fffe;
+    const MCAUSE_WMASK    : UIntX = 64'hffff_ffff_ffff_ffff;
+    const MTVAL_WMASK     : UIntX = 64'hffff_ffff_ffff_ffff;
+    const MIP_WMASK       : UIntX = 64'h0000_0000_0000_0222;
+    const MIE_WMASK       : UIntX = 64'h0000_0000_0000_02aa;
+    const MCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0007;
+    const SSTATUS_WMASK   : UIntX = 64'h0000_0000_0000_0122;
+    const SIP_WMASK       : UIntX = 64'h0000_0000_0000_0002;
+    const SIE_WMASK       : UIntX = 64'h0000_0000_0000_0222;
+    const SCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0007;
+    const STVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
+    const SSCRATCH_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
+    const SEPC_WMASK      : UIntX = 64'hffff_ffff_ffff_fffe;
+    const SCAUSE_WMASK    : UIntX = 64'hffff_ffff_ffff_ffff;
+    const STVAL_WMASK     : UIntX = 64'hffff_ffff_ffff_ffff;
+    const LED_WMASK       : UIntX = 64'hffff_ffff_ffff_ffff;
 
     always_comb {
         // read
