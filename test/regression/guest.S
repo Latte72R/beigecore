@@ -404,6 +404,47 @@ wait_rx:
     sb t0, 0(s0)
     addi t0, t0, 3
     sb t0, 0(s0)
+#elif CASE == 51
+    # Issue #32: take an interrupt without issuing another CSR instruction.
+    la t0, handler
+#if IRQ == 1
+    csrw stvec, t0
+    li t0, 2
+    csrw mideleg, t0
+    csrw sie, t0
+    la t0, supervisor
+    csrw mepc, t0
+    li t0, 0x802
+    csrw mstatus, t0
+    mret
+supervisor:
+    li t0, 0x02008000
+#else
+    csrw mtvec, t0
+#if IRQ == 7
+    li t0, 0x02004000
+    sd zero, 0(t0)
+#endif
+    li t0, 1 << IRQ
+    csrw mie, t0
+    csrsi mstatus, 8
+    li t0, 0x02000000
+#endif
+#if IRQ != 7
+    li t1, 1
+    sw t1, 0(t0)
+#endif
+    .rept 40
+    nop
+    .endr
+    j fail
+handler:
+#if IRQ == 1
+    csrr t0, scause
+#else
+    csrr t0, mcause
+#endif
+    check t0, (1 << 63) | IRQ
 #else
 #error Unknown regression
 #endif

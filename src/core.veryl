@@ -109,6 +109,23 @@ module core (
         imm   : ids_imm        ,
     );
 
+    // 次にDispatchする命令のPC（割り込み時の再開PC）
+    var next_dispatch_pc: Addr;
+
+    always_ff {
+        if_reset {
+            next_dispatch_pc = INITIAL_PC;
+        } else if recovery_redirect_valid {
+            next_dispatch_pc = recovery_redirect_pc;
+        } else if fencei_redirect {
+            next_dispatch_pc = alu_next_pc;
+        } else if pred_redirect_valid {
+            next_dispatch_pc = ids_pred_target;
+        } else if dispatch_fire {
+            next_dispatch_pc = ids_pc + (if ids_ctrl.is_rvc ? 2 : 4);
+        }
+    }
+
     var flist_rready: logic  ;
     var flist_rvalid: logic  ;
     var flist_rdata : PhysReg;
@@ -264,6 +281,10 @@ module core (
     var csru_active_entry   : RenamedInstruction;
     var csru_active_rs1_data: UIntX             ;
 
+    var csru_intr_pending: logic;
+    var csru_intr_accept : logic;
+    var csru_intr_pc     : Addr ;
+
     var dispatch_rs1_ready: logic;
     var dispatch_rs2_ready: logic;
 
@@ -332,7 +353,8 @@ module core (
             default          : alu_dispatch_ready,
         };
         i_membus.rready = !rob_rollback_busy && !rob_rollback_request && !serializing_inst_pending && rob_allocate_ready
-            && dispatch_target_ready && rename_ready && (!spec_branch_pending || !ids_is_spec_branch) && !csr_redirect;
+            && dispatch_target_ready && rename_ready && (!spec_branch_pending || !ids_is_spec_branch) && !csr_redirect
+            && !csru_intr_pending;
 
         // 該当キューの dispatch_valid / dispatch_data を駆動
         alu_dispatch_valid   = dispatch_fire && ids_is_alu;
@@ -657,26 +679,43 @@ module core (
 
     let csru_at_head: logic = csr_issue_valid && rob_head_valid && rob_head_idx == csr_issue_data.rob_idx;
 
+    assign csru_intr_accept = csru_intr_pending && !rob_head_valid && !mdu_active && !memu_active && !csru_active
+        && !rob_rollback_busy && !rob_rollback_request;
+
+    assign csru_intr_pc = next_dispatch_pc;
+
     inst csru: csrunit (
-        clk                                       ,
-        rst                                       ,
-        valid      : csru_active                  ,
-        pc         : csru_active_entry.addr       ,
-        inst_bits  : csru_active_entry.bits       ,
-        ctrl       : csru_active_entry.ctrl       ,
-        expt_info  : csru_active_entry.expt       ,
-        csr_addr   : csru_active_entry.bits[31:20],
-        rs1_areg   : csru_active_entry.bits[19:15],
-        rs1_data   : csru_active_rs1_data         ,
-        can_intr   : 0                            , // 当面は割り込みなし
-        rdata      : csru_result                  ,
-        mode       : csru_priv_mode               ,
-        raise_trap : csru_raise_trap              ,
-        trap_vector: csru_trap_vector             ,
-        trap_return: csru_trap_return             ,
-        minstret                                  ,
-        led                                       ,
-        aclint                                    ,
+        clk  ,
+        rst  ,
+
+        // CSR / System Instruction
+        valid    : csru_active                  ,
+        pc       : csru_active_entry.addr       ,
+        inst_bits: csru_active_entry.bits       ,
+        ctrl     : csru_active_entry.ctrl       ,
+        expt_info: csru_active_entry.expt       ,
+        csr_addr : csru_active_entry.bits[31:20],
+        rs1_areg : csru_active_entry.bits[19:15],
+        rs1_data : csru_active_rs1_data         ,
+        rdata    : csru_result                  ,
+
+        // Interrupt
+        intr_pending: csru_intr_pending,
+        intr_accept : csru_intr_accept ,
+        intr_pc     : csru_intr_pc     ,
+
+        // Trap / Privilege
+        raise_trap : csru_raise_trap ,
+        trap_vector: csru_trap_vector,
+        trap_return: csru_trap_return,
+        mode       : csru_priv_mode  ,
+
+        // Retirement
+        minstret  ,
+
+        // Peripheral
+        led     ,
+        aclint  ,
     );
 
     always_ff {
@@ -765,7 +804,7 @@ module core (
 
     always_comb {
         mispredict_redirect = alu_complete && branch_mispredict;
-        csr_redirect        = csru_complete && csru_raise_trap;
+        csr_redirect        = csru_raise_trap;
 
         recovery_redirect_valid = mispredict_redirect || csr_redirect;
         recovery_redirect_pc    = if csr_redirect ? csru_trap_vector : branch_actual_next_pc;

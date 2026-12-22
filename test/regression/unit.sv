@@ -187,13 +187,14 @@ module unit;
     core_aclint_if irq();
     core___membus_if__eei_MEMBUS_DATA_WIDTH__eei_XLEN timer();
     core_aclint_memory aclint(clk, rst, timer, irq);
-    logic csr_valid, enable, trap;
+    logic csr_valid, intr_pending, intr_accept, trap;
     logic [11:0] csr;
     UIntX data, vector;
     InstCtrl ctrl;
     core_csrunit csru(.clk, .rst, .valid(csr_valid), .pc('h8000), .inst_bits('0),
         .ctrl, .expt_info('0), .csr_addr(csr), .rs1_areg(5'd1), .rs1_data(data),
-        .can_intr(enable), .rdata(), .mode(), .raise_trap(trap), .trap_vector(vector),
+        .intr_pending, .intr_accept, .intr_pc('h8002),
+        .rdata(), .mode(), .raise_trap(trap), .trap_vector(vector),
         .trap_return(), .minstret('0), .led(), .aclint(irq));
 
     task automatic check_msip(input bit expected);
@@ -218,13 +219,14 @@ module unit;
         timer.wdata = 1; tick(); timer.valid = 0;
         csr_valid = 1; ctrl.is_csr = 1; ctrl.funct3 = 1;
         csr = 'h305; data = vector_mode ? 'h4001 : 'h4000; tick();
-        csr = 'h304; data = 8; tick();
+        csr = 'h304; data = 8; tick(); assert (!intr_pending && !trap);
         csr = 'h300; tick();
-        ctrl = '0; #1; assert (!trap);
-        enable = 1; #1;
+        csr_valid = 0; ctrl = '0; #1; assert (intr_pending && !trap);
+        intr_accept = 1; #1;
         assert (trap && vector == (vector_mode ? 'h400c : 'h4000));
         tick(); assert (csru.mcause == 64'h8000000000000003);
-        enable = 0; csr_valid = 0;
+        assert (csru.mepc == 'h8002 && !intr_pending && !trap);
+        intr_accept = 0;
     endtask
 
     initial begin

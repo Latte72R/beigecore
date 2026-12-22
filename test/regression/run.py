@@ -193,7 +193,7 @@ if __name__ == "__main__":
     assert required <= set(filters), f"Missing test filters: {required - set(filters)}"
     print("PASS 50 default ISA filters")
     for case in [1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20,
-                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45]:
+                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51]:
         variants = [{}]
         if case == 8:
             variants = [dict(OFFSET=n) for n in (0, 2, 4, 6)]
@@ -209,6 +209,8 @@ if __name__ == "__main__":
                 for d in (2**k - 1, 2**k + 1):
                     q, r = divmod(2**64 - 1, d)
                     variants.append(dict(DIVISOR=d, QUOTIENT=q, REMAINDER=r))
+        elif case == 51:
+            variants = [dict(IRQ=n) for n in (1, 3, 7)]
         for params in variants:
             print(f"Running {case:02} {params}", flush=True)
             check_trace(case, run(case, **params), params)
