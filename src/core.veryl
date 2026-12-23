@@ -59,14 +59,11 @@ module core (
         // 両者が同時ならこの要求は捨てて次サイクルに訂正先を要求する
         i_membus.pred_fetch_request = pred_fetch_request;
         i_membus.redirect_fetch_pc  = ids_pred_target;
-
-        if recovery_redirect_valid {
-            i_membus.next_pc = recovery_redirect_pc;
-        } else if fencei_redirect {
-            i_membus.next_pc = alu_next_pc;
-        } else {
-            i_membus.next_pc = ids_pred_target;
-        }
+        i_membus.next_pc            = switch {
+            recovery_redirect_valid: recovery_redirect_pc,
+            fencei_redirect        : alu_next_pc,
+            default                : ids_pred_target,
+        };
     }
 
     ///////////////////////////////// Decode / Rename / Dispatch /////////////////////////////////
@@ -413,30 +410,27 @@ module core (
 
     always_comb {
         // exception
-        if !ids_inst_valid {
-            ids_expt = ExceptionInfo'{
-                valid   : 1                                       ,
-                cause   : CsrCause::ILLEGAL_INSTRUCTION           ,
-                value   : {1'b0 repeat XLEN - ILEN, ids_inst_bits},
-            };
-        } else if ids_inst_bits == 32'h00000073 {
+        ids_expt = switch {
+            !ids_inst_valid                         : ExceptionInfo'{
+                valid: 1                                       ,
+                cause: CsrCause::ILLEGAL_INSTRUCTION           ,
+                value: {1'b0 repeat XLEN - ILEN, ids_inst_bits},
+            },
             // ECALL
-            ids_expt = ExceptionInfo'{
-                valid   : 1                    ,
-                cause   : case csru_priv_mode {
+            ids_inst_bits == 32'h00000073           : ExceptionInfo'{
+                valid: 1                                       ,
+                cause: case csru_priv_mode {
                     PrivMode::U: CsrCause::ENVIRONMENT_CALL_FROM_U_MODE,
                     PrivMode::S: CsrCause::ENVIRONMENT_CALL_FROM_S_MODE,
                     PrivMode::M: CsrCause::ENVIRONMENT_CALL_FROM_M_MODE,
                     default    : CsrCause::ILLEGAL_INSTRUCTION,
                 },
                 value: 0,
-            };
-        } else if ids_inst_bits == 32'h00100073 {
+            },
             // EBREAK
-            ids_expt = ExceptionInfo'{valid: 1, cause: CsrCause::BREAKPOINT, value: ids_pc,};
-        } else {
-            ids_expt = 0;
-        }
+            ids_inst_bits == 32'h00100073: ExceptionInfo'{valid: 1, cause: CsrCause::BREAKPOINT, value: ids_pc,},
+            default                      : 0,
+        };
     }
 
     ///////////////////////////////// Execution /////////////////////////////////
@@ -588,22 +582,27 @@ module core (
     let store_addr: Addr = storeu_read1_data + store_issue_data.imm;
 
     always_comb {
-        memu_input_ctrl = '0;
-        memu_input_addr = 0;
-        memu_input_rs2  = 0;
-
-        if memu_active {
-            memu_input_ctrl = memu_active_entry.ctrl;
-            memu_input_addr = memu_active_addr;
-            memu_input_rs2  = memu_active_rs2;
-        } else if load_issue_fire {
-            memu_input_ctrl = load_issue_data.ctrl;
-            memu_input_addr = load_addr;
-            memu_input_rs2  = 0;
-        } else if store_issue_fire {
-            memu_input_ctrl = store_issue_data.ctrl;
-            memu_input_addr = store_addr;
-            memu_input_rs2  = storeu_read2_data;
+        switch {
+            memu_active: {
+                memu_input_ctrl = memu_active_entry.ctrl;
+                memu_input_addr = memu_active_addr;
+                memu_input_rs2  = memu_active_rs2;
+            }
+            load_issue_fire: {
+                memu_input_ctrl = load_issue_data.ctrl;
+                memu_input_addr = load_addr;
+                memu_input_rs2  = 0;
+            }
+            store_issue_fire: {
+                memu_input_ctrl = store_issue_data.ctrl;
+                memu_input_addr = store_addr;
+                memu_input_rs2  = storeu_read2_data;
+            }
+            default: {
+                memu_input_ctrl = '0;
+                memu_input_addr = 0;
+                memu_input_rs2  = 0;
+            }
         }
     }
 
