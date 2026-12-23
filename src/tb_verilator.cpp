@@ -3,15 +3,17 @@
 #endif
 
 #include "Vcore_top.h"
+#include <chrono>
 #include <cstdio>
 #include <deque>
-#include <fcntl.h>
 #include <filesystem>
 #include <iostream>
+#include <optional>
 #include <signal.h>
 #include <stdlib.h>
 #include <string>
 #include <termios.h>
+#include <unistd.h>
 #include <verilated.h>
 
 #if defined(LOG_PIPELINE) && defined(VL_USER_FINISH)
@@ -48,33 +50,29 @@ void sighandler(int signum) {
   exit(signum);
 }
 
-void set_nonblocking(void) {
+bool setup_terminal() {
+  if (!isatty(STDIN_FILENO))
+    return false;
+
   struct termios new_setting;
 
   if (tcgetattr(STDIN_FILENO, &old_setting) == -1) {
     perror("tcgetattr");
-    return;
+    return false;
   }
   new_setting = old_setting;
   new_setting.c_lflag &= ~(ICANON | ECHO | ISIG);
+  new_setting.c_cc[VMIN] = 0;
+  new_setting.c_cc[VTIME] = 0;
   if (tcsetattr(STDIN_FILENO, TCSANOW, &new_setting) == -1) {
     perror("tcsetattr");
-    return;
+    return false;
   }
   signal(SIGINT, sighandler);
   signal(SIGTERM, sighandler);
   signal(SIGQUIT, sighandler);
   atexit(restore_termios_setting);
-
-  int flags = fcntl(STDIN_FILENO, F_GETFL, 0);
-  if (flags == -1) {
-    perror("fcntl(F_GETFL)");
-    return;
-  }
-  if (fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) == -1) {
-    perror("fcntl(F_SETFL)");
-    return;
-  }
+  return true;
 }
 
 int main(int argc, char **argv) {
@@ -86,7 +84,7 @@ int main(int argc, char **argv) {
   }
 
   std::setvbuf(stdout, nullptr, _IONBF, 0);
-  set_nonblocking();
+  const bool interactive = setup_terminal();
 
   // メモリの初期値を格納しているファイル名
   std::string rom_file_path = argv[1];
@@ -133,6 +131,9 @@ int main(int argc, char **argv) {
   dut->uart_tx_ready = 1;
 
   std::deque<unsigned char> uart_rx_queue;
+  constexpr unsigned char ctrl_a = 0x01;
+  using Clock = std::chrono::steady_clock;
+  std::optional<Clock::time_point> escape_deadline;
 
   if (const char *input = getenv("UART_RX")) {
     while (*input != '\0')
@@ -162,9 +163,26 @@ int main(int argc, char **argv) {
     const bool rising_edge = dut->clk == 0;
 
     if (rising_edge) {
+      if (escape_deadline && Clock::now() >= *escape_deadline) {
+        uart_rx_queue.push_back(ctrl_a);
+        escape_deadline.reset();
+      }
       unsigned char input = 0;
-      while (read(STDIN_FILENO, &input, 1) == 1)
+      while (read(STDIN_FILENO, &input, 1) == 1) {
+        if (escape_deadline) {
+          escape_deadline.reset();
+          if (input == 'x') {
+            dut->final();
+            return 0;
+          }
+          if (input != ctrl_a)
+            uart_rx_queue.push_back(ctrl_a);
+        } else if (interactive && input == ctrl_a) {
+          escape_deadline = Clock::now() + std::chrono::milliseconds(500);
+          continue;
+        }
         uart_rx_queue.push_back(input);
+      }
 
       dut->uart_rx_valid = !uart_rx_queue.empty();
       dut->uart_rx_data = uart_rx_queue.empty() ? 0 : uart_rx_queue.front();

@@ -414,10 +414,9 @@ wait_rx:
     andi t0, t0, 1
     beqz t0, wait_rx
     lbu a0, 0(s0)
-    check a0, 3
     li t0, 48
     sb t0, 0(s0)
-    addi t0, t0, 3
+    add t0, t0, a0
     sb t0, 0(s0)
 #elif CASE == 51
     # Issue #32: take an interrupt without issuing another CSR instruction.
