@@ -28,6 +28,10 @@ make bench             # CoreMark を実行
 make synth             # タイミング・面積レポートを生成
 ```
 
+Verilator シミュレータの対話実行中に `Ctrl+A` を押し，500 ms 以内に `x` を押すと，ゲストが応答しなくても終了できます．
+`Ctrl+A` をもう一度押すと，UART に `0x01` を1バイト送ります．単独の `Ctrl+A` は 500 ms 後に送信します．
+`Ctrl+C` はそのままゲストに届きます．
+
 テストの実行には Python 3 と pyelftools が必要です．`make regression-tests` では
 [test/regression](test/regression) のゲストを実行し，UART 出力，バス要求，命令の完了とコミットを検査します．
 失敗した番号のログは `obj_dir_regression/<番号>.log` に残ります（例：`1.log`）．

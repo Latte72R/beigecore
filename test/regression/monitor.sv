@@ -6,6 +6,8 @@ module regression_monitor;
             $display("BUS %b %h", core_top.d_membus.wen, core_top.d_membus.addr);
         if (core_top.uart_tx_valid && core_top.uart_tx_ready)
             $display("TX %h", core_top.uart_tx_data);
+        if (core_top.uart_rx_valid && core_top.uart_rx_ready)
+            $display("RX %h", core_top.uart_rx_data);
         if (core_top.i_ram_membus.valid && !core_top.d_ram_membus.ready) $display("PORT_WAIT");
         if (core_top.c.rename_dst_fire) $display("RENAME %h", core_top.c.ids_pc);
         if (core_top.c.retry_load) $display("RETRY");

@@ -32,7 +32,7 @@ def build(case, **params):
     return image
 
 
-def terminal(cmd, env, log):
+def terminal(cmd, env, log, keys):
     master, slave = pty.openpty()
     try:
         original = termios.tcgetattr(slave)
@@ -42,8 +42,11 @@ def terminal(cmd, env, log):
                 while termios.tcgetattr(slave)[3] & termios.ISIG:
                     assert proc.poll() is None and time.monotonic() < deadline
                     time.sleep(0.001)
-                os.write(master, b"\x03")
+                os.write(master, keys)
+                start = time.monotonic()
                 assert proc.wait(timeout=5) == 0
+                if keys == b"\x01":
+                    assert time.monotonic() - start >= 0.49
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -60,11 +63,23 @@ def run(case, **params):
     logfile = image.with_suffix(".log")
     with logfile.open("wb") as log:
         if case == 45:
-            terminal(cmd, env, log)
+            terminal(cmd, env, log, b"\x03\x01\x01")
         else:
             subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                            env=env, timeout=5, check=True)
     log = logfile.read_text()
+    if case == 45:
+        assert re.findall(r"RX ([0-9a-f]{2})", log) == ["03", "01"]
+        exit_log = image.with_suffix(".exit.log")
+        with exit_log.open("wb") as f:
+            terminal(cmd[:-1], env, f, b"\x01x")
+        output = exit_log.read_text()
+        assert "RX " not in output and "system poweroff" not in output
+        timeout_log = image.with_suffix(".timeout.log")
+        with timeout_log.open("wb") as f:
+            terminal(cmd[:-1], env, f, b"\x01")
+        with timeout_log.open() as f:
+            assert [line.strip() for line in f if line.startswith("RX ")] == ["RX 01"]
     tx = bytes.fromhex("".join(re.findall(r"TX ([0-9a-f]{2})", log)))
     assert tx == {1: b"ABP", 45: b"03P"}.get(case, b"P") and "system poweroff" in log, tx
     return log
