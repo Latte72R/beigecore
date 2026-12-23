@@ -96,7 +96,7 @@ def check_trace(case, log, params):
         assert redirects("CTRL", "branch")
     if case == 1:
         assert "RETRY" in log and log.count("BUS 0 0000000010000000") == 2
-    elif case in (2, 30):
+    elif case in (2, 30, 53, 55):
         assert len(cycles("W", "handler")) == 128 and not cycles("W", "fault")
     elif case in (3, 5, 18):
         assert log.count("BUS 1 0000000080004000") == (1 if case == 5 else 2)
@@ -195,7 +195,7 @@ if __name__ == "__main__":
     assert required <= set(filters), f"Missing test filters: {required - set(filters)}"
     print("PASS 50 default ISA filters")
     for case in [1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20,
-                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52]:
+                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52, 53, 54, 55]:
         variants = [{}]
         if case == 8:
             variants = [dict(OFFSET=n) for n in (0, 2, 4, 6)]
@@ -217,6 +217,8 @@ if __name__ == "__main__":
         elif case == 52:
             variants = [dict(ORIGIN=mode, MTM=m, STM=s)
                         for mode in (3, 1, 0) for m in (0, 2) for s in (0, 2)]
+        elif case == 53:
+            variants = [dict(PROBE=0x14d), dict(PROBE=0xfb0), dict(WRITE=1)]
         for params in variants:
             print(f"Running {case:02} {params}", flush=True)
             check_trace(case, run(case, **params), params)

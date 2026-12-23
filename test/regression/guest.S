@@ -33,9 +33,13 @@ target:
     sb a1, 0(s0)
     check a0, 65
     check a1, 66
-#elif CASE == 2 || CASE == 30
+#elif CASE == 2 || CASE == 30 || CASE == 53 || CASE == 55
     la t0, handler
     csrw mtvec, t0
+#if CASE == 55
+    csrr t0, mvendorid
+    bnez t0, fail
+#endif
     li a0, 65
     li a1, 0
     li a2, 128
@@ -43,6 +47,15 @@ loop:
 fault:
 #if CASE == 2
     csrrw a0, cycle, zero
+#elif CASE == 55
+    csrw mvendorid, a0
+#elif CASE == 53
+    # OpenSBI probes stimecmp (Sstc) and mtopi (Smaia) in M-mode.
+#if WRITE
+    csrw 0x14d, a0
+#else
+    csrr a0, PROBE
+#endif
 #else
     csrrw zero, cycle, zero
 #endif
@@ -484,6 +497,33 @@ handler:
     la t1, caller
     bne t0, t1, fail
 #endif
+#elif CASE == 54
+    la t0, handler
+    csrw mtvec, t0
+    csrwi satp, 0
+    li t0, 1 << 11
+    csrw mstatus, t0
+    la t0, supervisor
+    csrw mepc, t0
+    mret
+supervisor:
+    li t0, 0x8000100000000001  # Unsupported Sv39, nonzero ASID and PPN
+    csrrw t1, satp, t0
+    bnez t1, fail
+    csrr t1, satp
+    bnez t1, fail
+    la t0, user
+    csrw sepc, t0
+    sret
+user:
+    csrr t1, satp
+    j fail
+handler:
+    csrr t0, mcause
+    check t0, 2
+    csrr t0, mepc
+    la t1, user
+    bne t0, t1, fail
 #else
 #error Unknown regression
 #endif

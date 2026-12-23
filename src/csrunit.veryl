@@ -102,10 +102,12 @@ module csrunit (
     let mstatus_mie: logic    = mstatus[3];
     let mstatus_sie: logic    = mstatus[1];
 
+    var csr_missing: logic;
+
     // Check CSR access
     let will_not_write_csr     : logic = (ctrl.funct3[1:0] == 2 || ctrl.funct3[1:0] == 3) && rs1_areg == 0; // set/clear with source = 0
     let expt_write_readonly_csr: logic = is_wsc && !will_not_write_csr && csr_addr[11:10] == 2'b11; // attempt to write read-only CSR
-    let expt_csr_priv_violation: logic = is_wsc && csr_addr[9:8] >: mode; // attempt to access CSR without privilege level
+    let expt_csr_access        : logic = is_wsc && (csr_missing || csr_addr[9:8] >: mode);
     let expt_zicntr_priv       : logic = is_wsc
         && (mode <= PrivMode::S
             && case csr_addr {
@@ -125,12 +127,11 @@ module csrunit (
 
     // Exception
     let raise_expt: logic = valid
-        && (expt_info.valid || expt_write_readonly_csr || expt_csr_priv_violation || expt_zicntr_priv
-            || expt_trap_return_priv);
+        && (expt_info.valid || expt_write_readonly_csr || expt_csr_access || expt_zicntr_priv || expt_trap_return_priv);
     let expt_cause: UIntX = switch {
         expt_info.valid        : expt_info.cause,
         expt_write_readonly_csr: CsrCause::ILLEGAL_INSTRUCTION,
-        expt_csr_priv_violation: CsrCause::ILLEGAL_INSTRUCTION,
+        expt_csr_access        : CsrCause::ILLEGAL_INSTRUCTION,
         expt_zicntr_priv       : CsrCause::ILLEGAL_INSTRUCTION,
         expt_trap_return_priv  : CsrCause::ILLEGAL_INSTRUCTION,
         default                : 0,
@@ -229,44 +230,42 @@ module csrunit (
 
     always_comb {
         // read
-        rdata = case csr_addr[9:8] {
-            2'b11: case csr_addr {
-                CsrAddr::MISA      : misa,
-                CsrAddr::MIMPID    : MACHINE_IMPLEMENTATION_ID,
-                CsrAddr::MHARTID   : mhartid,
-                CsrAddr::MSTATUS   : mstatus,
-                CsrAddr::MTVEC     : mtvec,
-                CsrAddr::MIP       : mip,
-                CsrAddr::MIE       : mie,
-                CsrAddr::MCOUNTEREN: {1'b0 repeat XLEN - 32, mcounteren},
-                CsrAddr::MCYCLE    : mcycle,
-                CsrAddr::MINSTRET  : minstret,
-                CsrAddr::MSCRATCH  : mscratch,
-                CsrAddr::MEPC      : mepc,
-                CsrAddr::MCAUSE    : mcause,
-                CsrAddr::MTVAL     : mtval,
-                CsrAddr::MEDELEG   : medeleg,
-                CsrAddr::MIDELEG   : mideleg,
-                default            : 'x,
-            },
-            2'b01: case csr_addr {
-                CsrAddr::SSTATUS   : sstatus,
-                CsrAddr::SCOUNTEREN: {1'b0 repeat XLEN - 32, scounteren},
-                CsrAddr::STVEC     : stvec,
-                CsrAddr::SSCRATCH  : sscratch,
-                CsrAddr::SEPC      : sepc,
-                CsrAddr::SCAUSE    : scause,
-                CsrAddr::STVAL     : stval,
-                CsrAddr::SIP       : sip,
-                CsrAddr::SIE       : sie & mideleg,
-                default            : 'x,
-            },
-            default: case csr_addr {
-                CsrAddr::TIME: aclint.mtime,
-                CsrAddr::LED : led,
-                default      : 'x,
-            },
-        };
+        csr_missing = 0;
+        case csr_addr {
+            CsrAddr::MISA      : rdata = misa;
+            CsrAddr::MVENDORID : rdata = 0;
+            CsrAddr::MIMPID    : rdata = MACHINE_IMPLEMENTATION_ID;
+            CsrAddr::MHARTID   : rdata = mhartid;
+            CsrAddr::MSTATUS   : rdata = mstatus;
+            CsrAddr::MTVEC     : rdata = mtvec;
+            CsrAddr::MIP       : rdata = mip;
+            CsrAddr::MIE       : rdata = mie;
+            CsrAddr::MCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, mcounteren};
+            CsrAddr::MCYCLE    : rdata = mcycle;
+            CsrAddr::MINSTRET  : rdata = minstret;
+            CsrAddr::MSCRATCH  : rdata = mscratch;
+            CsrAddr::MEPC      : rdata = mepc;
+            CsrAddr::MCAUSE    : rdata = mcause;
+            CsrAddr::MTVAL     : rdata = mtval;
+            CsrAddr::MEDELEG   : rdata = medeleg;
+            CsrAddr::MIDELEG   : rdata = mideleg;
+            CsrAddr::SSTATUS   : rdata = sstatus;
+            CsrAddr::SCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, scounteren};
+            CsrAddr::STVEC     : rdata = stvec;
+            CsrAddr::SSCRATCH  : rdata = sscratch;
+            CsrAddr::SEPC      : rdata = sepc;
+            CsrAddr::SCAUSE    : rdata = scause;
+            CsrAddr::STVAL     : rdata = stval;
+            CsrAddr::SIP       : rdata = sip;
+            CsrAddr::SIE       : rdata = sie & mideleg;
+            CsrAddr::SATP      : rdata = 0; // Bare only
+            CsrAddr::TIME      : rdata = aclint.mtime;
+            CsrAddr::LED       : rdata = led;
+            default            : {
+                rdata       = 'x;
+                csr_missing = 1;
+            }
+        }
         // write
         wmask = case csr_addr[9:8] {
             2'b11: case csr_addr {
