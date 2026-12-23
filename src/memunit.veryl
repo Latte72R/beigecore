@@ -48,35 +48,16 @@ module memunit (
         membus.rl     = req_rl;
         membus.funct3 = req_funct3;
 
+        let offset: logic<6>  = {req_addr[2:0], 3'b000};
+        let d8    : logic<8>  = D[offset+:8];
+        let d16   : logic<16> = D[offset+:16];
+        let d32   : logic<32> = D[offset+:32];
+
         // loadの結果
         rdata = case req_funct3[1:0] {
-            // 8 bit load
-            2'b00: case req_addr[2:0] {
-                0      : {sext & D[7] repeat W - 8, D[7:0]},
-                1      : {sext & D[15] repeat W - 8, D[15:8]},
-                2      : {sext & D[23] repeat W - 8, D[23:16]},
-                3      : {sext & D[31] repeat W - 8, D[31:24]},
-                4      : {sext & D[39] repeat W - 8, D[39:32]},
-                5      : {sext & D[47] repeat W - 8, D[47:40]},
-                6      : {sext & D[55] repeat W - 8, D[55:48]},
-                7      : {sext & D[63] repeat W - 8, D[63:56]},
-                default: 'x,
-            },
-            // 16 bit load
-            2'b01: case req_addr[2:0] {
-                0      : {sext & D[15] repeat W - 16, D[15:0]},
-                2      : {sext & D[31] repeat W - 16, D[31:16]},
-                4      : {sext & D[47] repeat W - 16, D[47:32]},
-                6      : {sext & D[63] repeat W - 16, D[63:48]},
-                default: 'x,
-            },
-            // 32 bit load
-            2'b10: case req_addr[2:0] {
-                0      : {sext & D[31] repeat W - 32, D[31:0]},
-                4      : {sext & D[63] repeat W - 32, D[63:32]},
-                default: 'x,
-            },
-            // 64 bit load
+            2'b00  : {sext & d8[msb] repeat W - 8, d8},
+            2'b01  : if req_addr[0] == 0 ? {sext & d16[msb] repeat W - 16, d16} : 'x,
+            2'b10  : if req_addr[1:0] == 0 ? {sext & d32[msb] repeat W - 32, d32} : 'x,
             2'b11  : D,
             default: 'x,
         };
