@@ -126,7 +126,7 @@ module muldivunit (
             op2sign_saved = 0;
         } else {
             case state {
-                State::Idle     : if ready && valid {
+                State::Idle: if ready && valid {
                     funct3_saved  = funct3;
                     is_op32_saved = is_op32;
                     op1sign_saved = if is_op32 ? op1[31] : op1[msb];
@@ -134,18 +134,20 @@ module muldivunit (
                     if is_mul {
                         state = State::WaitValid;
                     } else {
-                        if du_signed_overflow {
-                            state  = State::Finish;
-                            result = if funct3[1] ? 0 : {1'b1, 1'b0 repeat XLEN - 1}; // REM : DIV
-                        } else if du_signed_divzero {
-                            state  = State::Finish;
-                            result = if funct3[1] ?
-                                (if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op1[31:0]) : op1)
-                            :
-                                '1
-                            ; // REM : DIV
-                        } else {
-                            state = State::WaitValid;
+                        switch {
+                            du_signed_overflow: {
+                                state  = State::Finish;
+                                result = if funct3[1] ? 0 : {1'b1, 1'b0 repeat XLEN - 1}; // REM : DIV
+                            }
+                            du_signed_divzero: {
+                                state  = State::Finish;
+                                result = if funct3[1] ?
+                                    (if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op1[31:0]) : op1)
+                                :
+                                    '1
+                                ; // REM : DIV
+                            }
+                            default: state = State::WaitValid;
                         }
                     }
                 }
