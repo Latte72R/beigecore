@@ -364,19 +364,21 @@ module core (
         csr_dispatch_valid   = dispatch_fire && ids_is_csr;
 
         // dispatch_data を組み立て
-        dispatch_data.addr        = ids_pc;
-        dispatch_data.bits        = ids_inst_bits;
-        dispatch_data.ctrl        = ids_ctrl;
-        dispatch_data.imm         = ids_imm;
-        dispatch_data.expt        = ids_expt;
-        dispatch_data.prs1        = rmt_read1_data;
-        dispatch_data.prs2        = rmt_read2_data;
-        dispatch_data.pdst        = rename_pdst;
-        dispatch_data.rob_idx     = rob_allocate_idx;
-        dispatch_data.pred_taken  = ids_pred_taken;
-        dispatch_data.pred_target = ids_pred_target;
-        dispatch_data.uses_rs1    = ids_uses_rs1;
-        dispatch_data.uses_rs2    = ids_uses_rs2;
+        dispatch_data = RenamedInstruction'{
+            addr         : ids_pc          ,
+            bits         : ids_inst_bits   ,
+            ctrl         : ids_ctrl        ,
+            imm          : ids_imm         ,
+            expt         : ids_expt        ,
+            pred_taken   : ids_pred_taken  ,
+            pred_target  : ids_pred_target ,
+            prs1         : rmt_read1_data  ,
+            prs2         : rmt_read2_data  ,
+            pdst         : rename_pdst     ,
+            rob_idx      : rob_allocate_idx,
+            uses_rs1     : ids_uses_rs1    ,
+            uses_rs2     : ids_uses_rs2    ,
+        };
 
         // issue_queue に今回入れる命令の readyを生成
         dispatch_rs1_ready = !dispatch_data.uses_rs1 || !busy_table[dispatch_data.prs1]
@@ -398,36 +400,40 @@ module core (
         csr_dispatch_data   = dispatch_data;
 
         // === ROB allocate (dispatch 時) ===
-        rob_allocate_valid           = dispatch_fire;
-        rob_allocate_data.addr       = ids_pc;
-        rob_allocate_data.bits       = ids_inst_bits;
-        rob_allocate_data.ctrl       = ids_ctrl;
-        rob_allocate_data.ldst       = ids_ldst;
-        rob_allocate_data.pdst       = rename_pdst;
-        rob_allocate_data.stale_pdst = rename_stale_pdst;
+        rob_allocate_valid = dispatch_fire;
+        rob_allocate_data  = RobEntry'{
+            addr              : ids_pc           ,
+            bits              : ids_inst_bits    ,
+            ctrl              : ids_ctrl         ,
+            ldst              : ids_ldst         ,
+            pdst              : rename_pdst      ,
+            stale_pdst        : rename_stale_pdst,
+        };
     }
 
     always_comb {
         // exception
         if !ids_inst_valid {
-            ids_expt.valid = 1;
-            ids_expt.cause = CsrCause::ILLEGAL_INSTRUCTION;
-            ids_expt.value = {1'b0 repeat XLEN - ILEN, ids_inst_bits};
+            ids_expt = ExceptionInfo'{
+                valid   : 1                                       ,
+                cause   : CsrCause::ILLEGAL_INSTRUCTION           ,
+                value   : {1'b0 repeat XLEN - ILEN, ids_inst_bits},
+            };
         } else if ids_inst_bits == 32'h00000073 {
             // ECALL
-            ids_expt.valid = 1;
-            ids_expt.cause = case csru_priv_mode {
-                PrivMode::U: CsrCause::ENVIRONMENT_CALL_FROM_U_MODE,
-                PrivMode::S: CsrCause::ENVIRONMENT_CALL_FROM_S_MODE,
-                PrivMode::M: CsrCause::ENVIRONMENT_CALL_FROM_M_MODE,
-                default    : CsrCause::ILLEGAL_INSTRUCTION,
+            ids_expt = ExceptionInfo'{
+                valid   : 1                    ,
+                cause   : case csru_priv_mode {
+                    PrivMode::U: CsrCause::ENVIRONMENT_CALL_FROM_U_MODE,
+                    PrivMode::S: CsrCause::ENVIRONMENT_CALL_FROM_S_MODE,
+                    PrivMode::M: CsrCause::ENVIRONMENT_CALL_FROM_M_MODE,
+                    default    : CsrCause::ILLEGAL_INSTRUCTION,
+                },
+                value: 0,
             };
-            ids_expt.value = 0;
         } else if ids_inst_bits == 32'h00100073 {
             // EBREAK
-            ids_expt.valid = 1;
-            ids_expt.cause = CsrCause::BREAKPOINT;
-            ids_expt.value = ids_pc;
+            ids_expt = ExceptionInfo'{valid: 1, cause: CsrCause::BREAKPOINT, value: ids_pc,};
         } else {
             ids_expt = 0;
         }
