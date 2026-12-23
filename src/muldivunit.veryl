@@ -45,7 +45,7 @@ module muldivunit (
     };
     let mu_op2: logic<MUL_OP_WIDTH> = case funct3[1:0] {
         2'b00, 2'b01: abs::<XLEN>(if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op2[31:0]) : op2), // MUL, MULH, MULW
-        2'b11, 2'b10: op2, // MULHU, MULHSU
+        2'b10, 2'b11: op2, // MULHSU, MULHU
         default     : 0,
     };
 

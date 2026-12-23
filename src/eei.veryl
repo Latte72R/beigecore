@@ -35,32 +35,32 @@ package eei {
     // メモリのデータ幅
     const MEMBUS_DATA_WIDTH: u32 = 64;
 
-    // RAM
-    const RAM_ADDR_WIDTH: u32  = 20;
-    const RAM_DATA_WIDTH: u32  = 64;
-    const MMAP_RAM_BEGIN: Addr = 'h8000_0000 as Addr;
-
     // ROM
     const ROM_ADDR_WIDTH: u32  = 9;
     const ROM_DATA_WIDTH: u32  = 64;
     const MMAP_ROM_BEGIN: Addr = 'h1000 as Addr;
     const MMAP_ROM_END  : Addr = MMAP_ROM_BEGIN + 'h3ff as Addr;
 
+    // System controller
+    const MMAP_SYSCON_BEGIN: Addr = 'h0010_0000 as Addr;
+    const MMAP_SYSCON_END  : Addr = MMAP_SYSCON_BEGIN + 'hfff as Addr;
+
     // ACLINT
     const MMAP_ACLINT_BEGIN   : Addr = 'h200_0000 as Addr;
     const MMAP_ACLINT_MSIP    : Addr = 0;
     const MMAP_ACLINT_MTIMECMP: Addr = 'h4000 as Addr;
-    const MMAP_ACLINT_MTIME   : Addr = 'hbff8 as Addr;
     const MMAP_ACLINT_SETSSIP : Addr = 'h8000 as Addr;
+    const MMAP_ACLINT_MTIME   : Addr = 'hbff8 as Addr;
     const MMAP_ACLINT_END     : Addr = MMAP_ACLINT_BEGIN + 'hbfff as Addr;
 
     // 16550-compatible UART
     const MMAP_UART_BEGIN: Addr = 'h1000_0000 as Addr;
     const MMAP_UART_END  : Addr = MMAP_UART_BEGIN + 'hfff as Addr;
 
-    // System controller
-    const MMAP_SYSCON_BEGIN: Addr = 'h0010_0000 as Addr;
-    const MMAP_SYSCON_END  : Addr = MMAP_SYSCON_BEGIN + 'hfff as Addr;
+    // RAM
+    const RAM_ADDR_WIDTH: u32  = 20;
+    const RAM_DATA_WIDTH: u32  = 64;
+    const MMAP_RAM_BEGIN: Addr = 'h8000_0000 as Addr;
 
     enum Device {
         UNKNOWN,
@@ -92,29 +92,29 @@ package eei {
     const INITIAL_PC: Addr = MMAP_ROM_BEGIN;
 
     // opcode
-    const OP_LUI      : logic<7> = 7'b0110111;
-    const OP_AUIPC    : logic<7> = 7'b0010111;
-    const OP_OP       : logic<7> = 7'b0110011;
-    const OP_OP_IMM   : logic<7> = 7'b0010011;
-    const OP_JAL      : logic<7> = 7'b1101111;
-    const OP_JALR     : logic<7> = 7'b1100111;
-    const OP_BRANCH   : logic<7> = 7'b1100011;
     const OP_LOAD     : logic<7> = 7'b0000011;
-    const OP_STORE    : logic<7> = 7'b0100011;
-    const OP_OP_32    : logic<7> = 7'b0111011;
-    const OP_OP_IMM_32: logic<7> = 7'b0011011;
-    const OP_SYSTEM   : logic<7> = 7'b1110011;
     const OP_MISC_MEM : logic<7> = 7'b0001111;
+    const OP_OP_IMM   : logic<7> = 7'b0010011;
+    const OP_AUIPC    : logic<7> = 7'b0010111;
+    const OP_OP_IMM_32: logic<7> = 7'b0011011;
+    const OP_STORE    : logic<7> = 7'b0100011;
     const OP_AMO      : logic<7> = 7'b0101111;
+    const OP_OP       : logic<7> = 7'b0110011;
+    const OP_LUI      : logic<7> = 7'b0110111;
+    const OP_OP_32    : logic<7> = 7'b0111011;
+    const OP_BRANCH   : logic<7> = 7'b1100011;
+    const OP_JALR     : logic<7> = 7'b1100111;
+    const OP_JAL      : logic<7> = 7'b1101111;
+    const OP_SYSTEM   : logic<7> = 7'b1110011;
 
     enum AMOOp: logic<5> {
+        ADD = 5'b00000,
+        SWAP = 5'b00001,
         LR = 5'b00010,
         SC = 5'b00011,
-        SWAP = 5'b00001,
-        ADD = 5'b00000,
         XOR = 5'b00100,
-        AND = 5'b01100,
         OR = 5'b01000,
+        AND = 5'b01100,
         MIN = 5'b10000,
         MAX = 5'b10100,
         MINU = 5'b11000,
@@ -150,18 +150,17 @@ package eei {
         SIE = 12'h104,
         STVEC = 12'h105,
         SCOUNTEREN = 12'h106,
+
         // Supervisor Trap Handling
         SSCRATCH = 12'h140,
         SEPC = 12'h141,
         SCAUSE = 12'h142,
         STVAL = 12'h143,
         SIP = 12'h144,
+
         // Supervisor Protection and Translation
         SATP = 12'h180,
-        // Machine Information Registers
-        MVENDORID = 12'hf11,
-        MIMPID = 12'hf13,
-        MHARTID = 12'hf14,
+
         // Machine Trap Setup
         MSTATUS = 12'h300,
         MISA = 12'h301,
@@ -170,26 +169,35 @@ package eei {
         MIE = 12'h304,
         MTVEC = 12'h305,
         MCOUNTEREN = 12'h306,
+
         // Machine Trap Handling
         MSCRATCH = 12'h340,
         MEPC = 12'h341,
         MCAUSE = 12'h342,
         MTVAL = 12'h343,
         MIP = 12'h344,
+
+        // Custom
+        LED = 12'h800,
+
         // Machine Counter/Timers
         MCYCLE = 12'hB00,
         MINSTRET = 12'hB02,
+
         // Unprivileged Counter/Timers
         CYCLE = 12'hC00,
         TIME = 12'hC01,
         INSTRET = 12'hC02,
-        // Custom
-        LED = 12'h800,
+
+        // Machine Information Registers
+        MVENDORID = 12'hf11,
+        MIMPID = 12'hf13,
+        MHARTID = 12'hf14,
     }
 
     enum PrivMode: logic<2> {
-        M = 2'b11,
-        S = 2'b01,
         U = 2'b00,
+        S = 2'b01,
+        M = 2'b11,
     }
 }
