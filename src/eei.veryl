@@ -77,25 +77,15 @@ package eei {
         addr    : input Addr,
         dbg_addr: input Addr,
     ) -> Device {
-        if dbg_addr <= addr && addr <= dbg_addr + 7 {
-            return Device::DEBUG;
-        }
-        if MMAP_ROM_BEGIN <= addr && addr <= MMAP_ROM_END {
-            return Device::ROM;
-        }
-        if addr >= MMAP_RAM_BEGIN {
-            return Device::RAM;
-        }
-        if MMAP_ACLINT_BEGIN <= addr && addr <= MMAP_ACLINT_END {
-            return Device::ACLINT;
-        }
-        if MMAP_UART_BEGIN <= addr && addr <= MMAP_UART_END {
-            return Device::UART;
-        }
-        if MMAP_SYSCON_BEGIN <= addr && addr <= MMAP_SYSCON_END {
-            return Device::SYSCON;
-        }
-        return Device::UNKNOWN;
+        return switch {
+            inside addr {dbg_addr..=dbg_addr + 7}            : Device::DEBUG,
+            inside addr {MMAP_ROM_BEGIN..=MMAP_ROM_END}      : Device::ROM,
+            inside addr {MMAP_SYSCON_BEGIN..=MMAP_SYSCON_END}: Device::SYSCON,
+            inside addr {MMAP_ACLINT_BEGIN..=MMAP_ACLINT_END}: Device::ACLINT,
+            inside addr {MMAP_UART_BEGIN..=MMAP_UART_END}    : Device::UART,
+            addr >= MMAP_RAM_BEGIN                           : Device::RAM,
+            default                                          : Device::UNKNOWN,
+        };
     }
 
     // pc on reset
