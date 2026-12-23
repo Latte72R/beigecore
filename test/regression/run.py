@@ -164,6 +164,8 @@ def check_trace(case, log, params):
     elif case == 35:
         assert redirects("CTRL", "forward")[0] < redirects("PRED", "forward")[0]
         assert redirects("PRED", "backward")[0] < redirects("CTRL", "backward")[0]
+    elif case == 52:
+        assert dispatch[pc["caller"]][2] == params["ORIGIN"]
 
 
 def negative_tests():
@@ -193,7 +195,7 @@ if __name__ == "__main__":
     assert required <= set(filters), f"Missing test filters: {required - set(filters)}"
     print("PASS 50 default ISA filters")
     for case in [1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20,
-                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51]:
+                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52]:
         variants = [{}]
         if case == 8:
             variants = [dict(OFFSET=n) for n in (0, 2, 4, 6)]
@@ -212,6 +214,9 @@ if __name__ == "__main__":
                     variants.append(dict(DIVISOR=d, QUOTIENT=q, REMAINDER=r))
         elif case == 51:
             variants = [dict(IRQ=n) for n in (1, 3, 7)]
+        elif case == 52:
+            variants = [dict(ORIGIN=mode, MTM=m, STM=s)
+                        for mode in (3, 1, 0) for m in (0, 2) for s in (0, 2)]
         for params in variants:
             print(f"Running {case:02} {params}", flush=True)
             check_trace(case, run(case, **params), params)
