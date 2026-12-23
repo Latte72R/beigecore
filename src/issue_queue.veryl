@@ -153,11 +153,13 @@ module issue_queue #(
         // 新しい末尾indexに書き込み
         let write_index: Index = count_next[INDEX_WIDTH - 1:0];
         if dispatch_valid && dispatch_ready {
-            entries_next[write_index].valid     =  1;
-            entries_next[write_index].data      =  dispatch_data;
-            entries_next[write_index].rs1_ready =  dispatch_rs1_ready;
-            entries_next[write_index].rs2_ready =  dispatch_rs2_ready;
-            count_next                          += 1;
+            entries_next[write_index] =  IssueQueueEntry'{
+                valid                    : 1                 ,
+                data                     : dispatch_data     ,
+                rs1_ready                : dispatch_rs1_ready,
+                rs2_ready                : dispatch_rs2_ready,
+            };
+            count_next                += 1;
         }
     }
 
