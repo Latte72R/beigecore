@@ -447,6 +447,43 @@ handler:
     csrr t0, mcause
 #endif
     check t0, (1 << 63) | IRQ
+#elif CASE == 52
+    # Distinguish ACLINT time from the cycle counter and check the upper bits.
+    li t0, 0x0200bff8
+    li t1, 1 << 40
+    sd t1, 0(t0)
+    ld a0, 0(t0)
+    bltu a0, t1, fail
+    csrwi mcounteren, 7
+    csrr t0, mcounteren
+    check t0, 2
+    csrwi mcounteren, MTM
+    csrwi scounteren, STM
+    la t0, handler
+    csrw mtvec, t0
+    li t0, ORIGIN << 11
+    csrw mstatus, t0
+    la t0, caller
+    csrw mepc, t0
+    mret
+caller:
+    rdtime a1
+#if ORIGIN == 3 || (MTM && (ORIGIN == 1 || STM))
+    rdtime a2
+    bleu a1, a0, fail
+    bleu a2, a1, fail
+    j pass
+handler:
+    j fail
+#else
+    j fail
+handler:
+    csrr t0, mcause
+    check t0, 2
+    csrr t0, mepc
+    la t1, caller
+    bne t0, t1, fail
+#endif
 #else
 #error Unknown regression
 #endif

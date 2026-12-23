@@ -215,7 +215,7 @@ module csrunit (
     const MTVAL_WMASK     : UIntX = 64'hffff_ffff_ffff_ffff;
     const MIP_WMASK       : UIntX = 64'h0000_0000_0000_0222;
     const MIE_WMASK       : UIntX = 64'h0000_0000_0000_02aa;
-    const MCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0007;
+    const MCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0002;
     const SSTATUS_WMASK   : UIntX = 64'h0000_0000_0000_0122;
     const SIP_WMASK       : UIntX = 64'h0000_0000_0000_0002;
     const SIE_WMASK       : UIntX = 64'h0000_0000_0000_0222;
@@ -262,8 +262,9 @@ module csrunit (
                 default            : 'x,
             },
             default: case csr_addr {
-                CsrAddr::LED: led,
-                default     : 'x,
+                CsrAddr::TIME: aclint.mtime,
+                CsrAddr::LED : led,
+                default      : 'x,
             },
         };
         // write
@@ -394,17 +395,18 @@ module csrunit (
                 // CSRの書き込み
                 case csr_addr[9:8] {
                     2'b11: case csr_addr {
-                        CsrAddr::MSTATUS : mstatus  = validate_mstatus(mstatus, mstatus_wdata);
-                        CsrAddr::MTVEC   : mtvec    = wdata;
-                        CsrAddr::MEDELEG : medeleg  = wdata;
-                        CsrAddr::MIDELEG : mideleg  = wdata;
-                        CsrAddr::MIP     : mip_reg  = (wdata & MIP_WMASK) | setssip;
-                        CsrAddr::MIE     : mie      = wdata;
-                        CsrAddr::MSCRATCH: mscratch = wdata;
-                        CsrAddr::MEPC    : mepc     = wdata;
-                        CsrAddr::MCAUSE  : mcause   = wdata;
-                        CsrAddr::MTVAL   : mtval    = wdata;
-                        default          : {}
+                        CsrAddr::MSTATUS   : mstatus    = validate_mstatus(mstatus, mstatus_wdata);
+                        CsrAddr::MTVEC     : mtvec      = wdata;
+                        CsrAddr::MEDELEG   : medeleg    = wdata;
+                        CsrAddr::MIDELEG   : mideleg    = wdata;
+                        CsrAddr::MIP       : mip_reg    = (wdata & MIP_WMASK) | setssip;
+                        CsrAddr::MIE       : mie        = wdata;
+                        CsrAddr::MCOUNTEREN: mcounteren = wdata[31:0];
+                        CsrAddr::MSCRATCH  : mscratch   = wdata;
+                        CsrAddr::MEPC      : mepc       = wdata;
+                        CsrAddr::MCAUSE    : mcause     = wdata;
+                        CsrAddr::MTVAL     : mtval      = wdata;
+                        default            : {}
                     }
                     2'b01: case csr_addr {
                         CsrAddr::SCOUNTEREN: scounteren = wdata[31:0];
