@@ -42,15 +42,15 @@ module aclint_memory (
                     let D: logic<MEMBUS_DATA_WIDTH> = membus.wdata & M;
                     case addr {
                         MMAP_ACLINT_MSIP    : msip0     = D[0] | msip0 & ~M[0];
-                        MMAP_ACLINT_MTIME   : mtime     = D | mtime & ~M;
                         MMAP_ACLINT_MTIMECMP: mtimecmp0 = D | mtimecmp0 & ~M;
+                        MMAP_ACLINT_MTIME   : mtime     = D | mtime & ~M;
                         default             : {}
                     }
                 } else {
                     membus.rdata = case addr {
                         MMAP_ACLINT_MSIP    : {63'b0, msip0},
-                        MMAP_ACLINT_MTIME   : mtime,
                         MMAP_ACLINT_MTIMECMP: mtimecmp0,
+                        MMAP_ACLINT_MTIME   : mtime,
                         default             : 0,
                     };
                 }

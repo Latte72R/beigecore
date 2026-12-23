@@ -37,12 +37,12 @@ module mmio_controller (
 
     // すべてのデバイスへの要求を解除する (reset_membus_masterの代わり)
     function reset_all_device_masters () {
-        ram_membus    <> 0;
-        rom_membus    <> 0;
         dbg_membus    <> 0;
+        rom_membus    <> 0;
+        syscon_membus <> 0;
         aclint_membus <> 0;
         uart_membus   <> 0;
-        syscon_membus <> 0;
+        ram_membus    <> 0;
     }
 
     // デバイスのmasterにreqの情報を割り当てる
@@ -50,12 +50,12 @@ module mmio_controller (
         req: input Request,
     ) {
         case get_device(req.addr, DBG_ADDR) {
-            Device::RAM: {
-                ram_membus.valid = req.valid;
-                ram_membus.addr  = req.addr - MMAP_RAM_BEGIN;
-                ram_membus.wen   = req.wen;
-                ram_membus.wdata = req.wdata;
-                ram_membus.wmask = req.wmask;
+            Device::DEBUG: {
+                dbg_membus.valid = req.valid;
+                dbg_membus.addr  = req.addr - DBG_ADDR;
+                dbg_membus.wen   = req.wen;
+                dbg_membus.wdata = req.wdata;
+                dbg_membus.wmask = req.wmask;
             }
             Device::ROM: {
                 rom_membus.valid = req.valid;
@@ -64,19 +64,19 @@ module mmio_controller (
                 rom_membus.wdata = req.wdata;
                 rom_membus.wmask = req.wmask;
             }
+            Device::SYSCON: {
+                syscon_membus.valid = req.valid;
+                syscon_membus.addr  = req.addr - MMAP_SYSCON_BEGIN;
+                syscon_membus.wen   = req.wen;
+                syscon_membus.wdata = req.wdata;
+                syscon_membus.wmask = req.wmask;
+            }
             Device::ACLINT: {
                 aclint_membus.valid = req.valid;
                 aclint_membus.addr  = req.addr - MMAP_ACLINT_BEGIN;
                 aclint_membus.wen   = req.wen;
                 aclint_membus.wdata = req.wdata;
                 aclint_membus.wmask = req.wmask;
-            }
-            Device::DEBUG: {
-                dbg_membus.valid = req.valid;
-                dbg_membus.addr  = req.addr - DBG_ADDR;
-                dbg_membus.wen   = req.wen;
-                dbg_membus.wdata = req.wdata;
-                dbg_membus.wmask = req.wmask;
             }
             Device::UART: {
                 uart_membus.valid = req.valid;
@@ -85,12 +85,12 @@ module mmio_controller (
                 uart_membus.wdata = req.wdata;
                 uart_membus.wmask = req.wmask;
             }
-            Device::SYSCON: {
-                syscon_membus.valid = req.valid;
-                syscon_membus.addr  = req.addr - MMAP_SYSCON_BEGIN;
-                syscon_membus.wen   = req.wen;
-                syscon_membus.wdata = req.wdata;
-                syscon_membus.wmask = req.wmask;
+            Device::RAM: {
+                ram_membus.valid = req.valid;
+                ram_membus.addr  = req.addr - MMAP_RAM_BEGIN;
+                ram_membus.wen   = req.wen;
+                ram_membus.wdata = req.wdata;
+                ram_membus.wmask = req.wmask;
             }
             default: {}
         }
@@ -105,17 +105,17 @@ module mmio_controller (
         req_core.rdata  = 0;
 
         case device {
-            Device::RAM: {
-                req_core.rvalid = ram_membus.rvalid;
-                req_core.rdata  = ram_membus.rdata;
+            Device::DEBUG: {
+                req_core.rvalid = dbg_membus.rvalid;
+                req_core.rdata  = dbg_membus.rdata;
             }
             Device::ROM: {
                 req_core.rvalid = rom_membus.rvalid;
                 req_core.rdata  = rom_membus.rdata;
             }
-            Device::DEBUG: {
-                req_core.rvalid = dbg_membus.rvalid;
-                req_core.rdata  = dbg_membus.rdata;
+            Device::SYSCON: {
+                req_core.rvalid = syscon_membus.rvalid;
+                req_core.rdata  = syscon_membus.rdata;
             }
             Device::ACLINT: {
                 req_core.rvalid = aclint_membus.rvalid;
@@ -125,9 +125,9 @@ module mmio_controller (
                 req_core.rvalid = uart_membus.rvalid;
                 req_core.rdata  = uart_membus.rdata;
             }
-            Device::SYSCON: {
-                req_core.rvalid = syscon_membus.rvalid;
-                req_core.rdata  = syscon_membus.rdata;
+            Device::RAM: {
+                req_core.rvalid = ram_membus.rvalid;
+                req_core.rdata  = ram_membus.rdata;
             }
             default: {}
         }
@@ -138,12 +138,12 @@ module mmio_controller (
         device: input Device,
     ) -> logic {
         case device {
-            Device::RAM   : return ram_membus.ready;
-            Device::ROM   : return rom_membus.ready;
             Device::DEBUG : return dbg_membus.ready;
+            Device::ROM   : return rom_membus.ready;
+            Device::SYSCON: return syscon_membus.ready;
             Device::ACLINT: return aclint_membus.ready;
             Device::UART  : return uart_membus.ready;
-            Device::SYSCON: return syscon_membus.ready;
+            Device::RAM   : return ram_membus.ready;
             default       : {}
         }
 
@@ -155,12 +155,12 @@ module mmio_controller (
         device: input Device,
     ) -> logic {
         case device {
-            Device::RAM   : return ram_membus.rvalid;
-            Device::ROM   : return rom_membus.rvalid;
             Device::DEBUG : return dbg_membus.rvalid;
+            Device::ROM   : return rom_membus.rvalid;
+            Device::SYSCON: return syscon_membus.rvalid;
             Device::ACLINT: return aclint_membus.rvalid;
             Device::UART  : return uart_membus.rvalid;
-            Device::SYSCON: return syscon_membus.rvalid;
+            Device::RAM   : return ram_membus.rvalid;
             default       : {}
         }
 

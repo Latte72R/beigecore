@@ -52,19 +52,18 @@ module csrunit (
     const SSTATUS_RMASK: UIntX = 64'h8000_0003_018f_e762;
 
     // Machine mode CSR
-    let misa      : UIntX  = {2'd2, 1'b0 repeat XLEN - 28, 26'b00000101000001000100000101}; // U, S, M, I, C, A
-    let mhartid   : UIntX  = 0;
     var mstatus   : UIntX ;
-    var mtvec     : UIntX ;
+    let misa      : UIntX  = {2'd2, 1'b0 repeat XLEN - 28, 26'b00000101000001000100000101}; // U, S, M, I, C, A
     var medeleg   : UInt64;
     var mideleg   : UIntX ;
-    var mcounteren: UInt32;
     var mie       : UIntX ;
-    var mcycle    : UInt64;
-    var mscratch  : UIntX ;
-    var mepc      : UIntX ;
-    var mcause    : UIntX ;
-    var mtval     : UIntX ;
+    var mtvec     : UIntX ;
+    var mcounteren: UInt32;
+
+    var mscratch: UIntX;
+    var mepc    : UIntX;
+    var mcause  : UIntX;
+    var mtval   : UIntX;
 
     var mip_reg: UIntX;
     let mip    : UIntX = mip_reg
@@ -84,16 +83,20 @@ module csrunit (
             1'b0, // 0
         };
 
+    var mcycle : UInt64;
+    let mhartid: UIntX  = 0;
+
     // Supervisor mode CSR
     let sstatus   : UIntX  = mstatus & SSTATUS_RMASK;
-    var scounteren: UInt32;
-    var stvec     : UIntX ;
-    var sscratch  : UIntX ;
-    var sepc      : UIntX ;
-    var scause    : UIntX ;
-    var stval     : UIntX ;
-    let sip       : UIntX  = mip & mideleg;
     var sie       : UIntX ;
+    var stvec     : UIntX ;
+    var scounteren: UInt32;
+
+    var sscratch: UIntX;
+    var sepc    : UIntX;
+    var scause  : UIntX;
+    var stval   : UIntX;
+    let sip     : UIntX = mip & mideleg;
 
     // mstatus bits
     let mstatus_tsr: logic    = mstatus[22];
@@ -206,61 +209,72 @@ module csrunit (
     };
 
     // wmasks
+    const SSTATUS_WMASK   : UIntX = 64'h0000_0000_0000_0122;
+    const SIE_WMASK       : UIntX = 64'h0000_0000_0000_0222;
+    const STVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
+    const SCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0007;
+
+    const SSCRATCH_WMASK: UIntX = 64'hffff_ffff_ffff_ffff;
+    const SEPC_WMASK    : UIntX = 64'hffff_ffff_ffff_fffe;
+    const SCAUSE_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
+    const STVAL_WMASK   : UIntX = 64'hffff_ffff_ffff_ffff;
+    const SIP_WMASK     : UIntX = 64'h0000_0000_0000_0002;
+
     const MSTATUS_WMASK   : UIntX = 64'h0000_0000_0060_19aa;
-    const MTVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
     const MEDELEG_WMASK   : UIntX = 64'hffff_ffff_fffe_f7ff;
     const MIDELEG_WMASK   : UIntX = 64'h0000_0000_0000_0222;
-    const MSCRATCH_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
-    const MEPC_WMASK      : UIntX = 64'hffff_ffff_ffff_fffe;
-    const MCAUSE_WMASK    : UIntX = 64'hffff_ffff_ffff_ffff;
-    const MTVAL_WMASK     : UIntX = 64'hffff_ffff_ffff_ffff;
-    const MIP_WMASK       : UIntX = 64'h0000_0000_0000_0222;
     const MIE_WMASK       : UIntX = 64'h0000_0000_0000_02aa;
+    const MTVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
     const MCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0002;
-    const SSTATUS_WMASK   : UIntX = 64'h0000_0000_0000_0122;
-    const SIP_WMASK       : UIntX = 64'h0000_0000_0000_0002;
-    const SIE_WMASK       : UIntX = 64'h0000_0000_0000_0222;
-    const SCOUNTEREN_WMASK: UIntX = 64'h0000_0000_0000_0007;
-    const STVEC_WMASK     : UIntX = 64'hffff_ffff_ffff_fffd;
-    const SSCRATCH_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
-    const SEPC_WMASK      : UIntX = 64'hffff_ffff_ffff_fffe;
-    const SCAUSE_WMASK    : UIntX = 64'hffff_ffff_ffff_ffff;
-    const STVAL_WMASK     : UIntX = 64'hffff_ffff_ffff_ffff;
-    const LED_WMASK       : UIntX = 64'hffff_ffff_ffff_ffff;
+
+    const MSCRATCH_WMASK: UIntX = 64'hffff_ffff_ffff_ffff;
+    const MEPC_WMASK    : UIntX = 64'hffff_ffff_ffff_fffe;
+    const MCAUSE_WMASK  : UIntX = 64'hffff_ffff_ffff_ffff;
+    const MTVAL_WMASK   : UIntX = 64'hffff_ffff_ffff_ffff;
+    const MIP_WMASK     : UIntX = 64'h0000_0000_0000_0222;
+
+    const LED_WMASK: UIntX = 64'hffff_ffff_ffff_ffff;
 
     always_comb {
         // read
         csr_missing = 0;
         case csr_addr {
-            CsrAddr::MISA      : rdata = misa;
-            CsrAddr::MVENDORID : rdata = 0;
-            CsrAddr::MIMPID    : rdata = MACHINE_IMPLEMENTATION_ID;
-            CsrAddr::MHARTID   : rdata = mhartid;
-            CsrAddr::MSTATUS   : rdata = mstatus;
-            CsrAddr::MTVEC     : rdata = mtvec;
-            CsrAddr::MIP       : rdata = mip;
-            CsrAddr::MIE       : rdata = mie;
-            CsrAddr::MCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, mcounteren};
-            CsrAddr::MCYCLE    : rdata = mcycle;
-            CsrAddr::MINSTRET  : rdata = minstret;
-            CsrAddr::MSCRATCH  : rdata = mscratch;
-            CsrAddr::MEPC      : rdata = mepc;
-            CsrAddr::MCAUSE    : rdata = mcause;
-            CsrAddr::MTVAL     : rdata = mtval;
-            CsrAddr::MEDELEG   : rdata = medeleg;
-            CsrAddr::MIDELEG   : rdata = mideleg;
             CsrAddr::SSTATUS   : rdata = sstatus;
-            CsrAddr::SCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, scounteren};
+            CsrAddr::SIE       : rdata = sie & mideleg;
             CsrAddr::STVEC     : rdata = stvec;
+            CsrAddr::SCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, scounteren};
+
             CsrAddr::SSCRATCH  : rdata = sscratch;
             CsrAddr::SEPC      : rdata = sepc;
             CsrAddr::SCAUSE    : rdata = scause;
             CsrAddr::STVAL     : rdata = stval;
             CsrAddr::SIP       : rdata = sip;
-            CsrAddr::SIE       : rdata = sie & mideleg;
+
             CsrAddr::SATP      : rdata = 0; // Bare only
-            CsrAddr::TIME      : rdata = aclint.mtime;
+
+            CsrAddr::MSTATUS   : rdata = mstatus;
+            CsrAddr::MISA      : rdata = misa;
+            CsrAddr::MEDELEG   : rdata = medeleg;
+            CsrAddr::MIDELEG   : rdata = mideleg;
+            CsrAddr::MIE       : rdata = mie;
+            CsrAddr::MTVEC     : rdata = mtvec;
+            CsrAddr::MCOUNTEREN: rdata = {1'b0 repeat XLEN - 32, mcounteren};
+
+            CsrAddr::MSCRATCH  : rdata = mscratch;
+            CsrAddr::MEPC      : rdata = mepc;
+            CsrAddr::MCAUSE    : rdata = mcause;
+            CsrAddr::MTVAL     : rdata = mtval;
+            CsrAddr::MIP       : rdata = mip;
+
             CsrAddr::LED       : rdata = led;
+
+            CsrAddr::MCYCLE    : rdata = mcycle;
+            CsrAddr::MINSTRET  : rdata = minstret;
+            CsrAddr::TIME      : rdata = aclint.mtime;
+
+            CsrAddr::MVENDORID : rdata = 0;
+            CsrAddr::MIMPID    : rdata = MACHINE_IMPLEMENTATION_ID;
+            CsrAddr::MHARTID   : rdata = mhartid;
             default            : {
                 rdata       = 'x;
                 csr_missing = 1;
@@ -268,29 +282,32 @@ module csrunit (
         }
         // write
         wmask = case csr_addr[9:8] {
-            2'b11: case csr_addr {
-                CsrAddr::MSTATUS   : MSTATUS_WMASK,
-                CsrAddr::MTVEC     : MTVEC_WMASK,
-                CsrAddr::MEDELEG   : MEDELEG_WMASK,
-                CsrAddr::MIDELEG   : MIDELEG_WMASK,
-                CsrAddr::MIP       : MIP_WMASK,
-                CsrAddr::MIE       : MIE_WMASK,
-                CsrAddr::MCOUNTEREN: MCOUNTEREN_WMASK,
-                CsrAddr::MSCRATCH  : MSCRATCH_WMASK,
-                CsrAddr::MEPC      : MEPC_WMASK,
-                CsrAddr::MCAUSE    : MCAUSE_WMASK,
-                CsrAddr::MTVAL     : MTVAL_WMASK,
-                default            : 0,
-            },
             2'b01: case csr_addr {
-                CsrAddr::SIP       : SIP_WMASK & mideleg,
                 CsrAddr::SIE       : SIE_WMASK & mideleg,
-                CsrAddr::SCOUNTEREN: SCOUNTEREN_WMASK,
                 CsrAddr::STVEC     : STVEC_WMASK,
+                CsrAddr::SCOUNTEREN: SCOUNTEREN_WMASK,
+
                 CsrAddr::SSCRATCH  : SSCRATCH_WMASK,
                 CsrAddr::SEPC      : SEPC_WMASK,
                 CsrAddr::SCAUSE    : SCAUSE_WMASK,
                 CsrAddr::STVAL     : STVAL_WMASK,
+                CsrAddr::SIP       : SIP_WMASK & mideleg,
+                default            : 0,
+            },
+
+            2'b11: case csr_addr {
+                CsrAddr::MSTATUS   : MSTATUS_WMASK,
+                CsrAddr::MEDELEG   : MEDELEG_WMASK,
+                CsrAddr::MIDELEG   : MIDELEG_WMASK,
+                CsrAddr::MIE       : MIE_WMASK,
+                CsrAddr::MTVEC     : MTVEC_WMASK,
+                CsrAddr::MCOUNTEREN: MCOUNTEREN_WMASK,
+
+                CsrAddr::MSCRATCH  : MSCRATCH_WMASK,
+                CsrAddr::MEPC      : MEPC_WMASK,
+                CsrAddr::MCAUSE    : MCAUSE_WMASK,
+                CsrAddr::MTVAL     : MTVAL_WMASK,
+                CsrAddr::MIP       : MIP_WMASK,
                 default            : 0,
             },
             default: case csr_addr {
@@ -324,26 +341,28 @@ module csrunit (
     always_ff {
         if_reset {
             mode       = PrivMode::M;
-            mstatus    = MSTATUS_SXL | MSTATUS_UXL;
-            mtvec      = 0;
-            medeleg    = 0;
-            mideleg    = 0;
-            mie        = 0;
-            mip_reg    = 0;
-            mcounteren = 0;
-            mcycle     = 0;
-            mscratch   = 0;
-            mepc       = 0;
-            mcause     = 0;
-            mtval      = 0;
-            scounteren = 0;
+            sie        = 0;
             stvec      = 0;
+            scounteren = 0;
             sscratch   = 0;
             sepc       = 0;
             scause     = 0;
             stval      = 0;
-            sie        = 0;
-            led        = 0;
+
+            mstatus    = MSTATUS_SXL | MSTATUS_UXL;
+            medeleg    = 0;
+            mideleg    = 0;
+            mie        = 0;
+            mtvec      = 0;
+            mcounteren = 0;
+            mscratch   = 0;
+            mepc       = 0;
+            mcause     = 0;
+            mtval      = 0;
+            mip_reg    = 0;
+
+            led    = 0;
+            mcycle = 0;
         } else {
             mcycle  += 1;
             mip_reg |= setssip;
@@ -393,30 +412,33 @@ module csrunit (
             } else if valid && is_wsc {
                 // CSRの書き込み
                 case csr_addr[9:8] {
-                    2'b11: case csr_addr {
-                        CsrAddr::MSTATUS   : mstatus    = validate_mstatus(mstatus, mstatus_wdata);
-                        CsrAddr::MTVEC     : mtvec      = wdata;
-                        CsrAddr::MEDELEG   : medeleg    = wdata;
-                        CsrAddr::MIDELEG   : mideleg    = wdata;
-                        CsrAddr::MIP       : mip_reg    = (wdata & MIP_WMASK) | setssip;
-                        CsrAddr::MIE       : mie        = wdata;
-                        CsrAddr::MCOUNTEREN: mcounteren = wdata[31:0];
-                        CsrAddr::MSCRATCH  : mscratch   = wdata;
-                        CsrAddr::MEPC      : mepc       = wdata;
-                        CsrAddr::MCAUSE    : mcause     = wdata;
-                        CsrAddr::MTVAL     : mtval      = wdata;
+                    2'b01: case csr_addr {
+                        CsrAddr::SSTATUS   : mstatus    = validate_mstatus(mstatus, sstatus_wdata);
+                        CsrAddr::SIE       : sie        = wdata;
+                        CsrAddr::STVEC     : stvec      = wdata;
+                        CsrAddr::SCOUNTEREN: scounteren = wdata[31:0];
+
+                        CsrAddr::SSCRATCH  : sscratch = wdata;
+                        CsrAddr::SEPC      : sepc     = wdata;
+                        CsrAddr::SCAUSE    : scause   = wdata;
+                        CsrAddr::STVAL     : stval    = wdata;
+                        CsrAddr::SIP       : mip_reg  = (mip_reg & ~wmask) | (wdata & wmask) | setssip;
                         default            : {}
                     }
-                    2'b01: case csr_addr {
-                        CsrAddr::SCOUNTEREN: scounteren = wdata[31:0];
-                        CsrAddr::SSTATUS   : mstatus    = validate_mstatus(mstatus, sstatus_wdata);
-                        CsrAddr::STVEC     : stvec      = wdata;
-                        CsrAddr::SSCRATCH  : sscratch   = wdata;
-                        CsrAddr::SEPC      : sepc       = wdata;
-                        CsrAddr::SCAUSE    : scause     = wdata;
-                        CsrAddr::STVAL     : stval      = wdata;
-                        CsrAddr::SIP       : mip_reg    = (mip_reg & ~wmask) | (wdata & wmask) | setssip;
-                        CsrAddr::SIE       : sie        = wdata;
+
+                    2'b11: case csr_addr {
+                        CsrAddr::MSTATUS   : mstatus    = validate_mstatus(mstatus, mstatus_wdata);
+                        CsrAddr::MEDELEG   : medeleg    = wdata;
+                        CsrAddr::MIDELEG   : mideleg    = wdata;
+                        CsrAddr::MIE       : mie        = wdata;
+                        CsrAddr::MTVEC     : mtvec      = wdata;
+                        CsrAddr::MCOUNTEREN: mcounteren = wdata[31:0];
+
+                        CsrAddr::MSCRATCH  : mscratch = wdata;
+                        CsrAddr::MEPC      : mepc     = wdata;
+                        CsrAddr::MCAUSE    : mcause   = wdata;
+                        CsrAddr::MTVAL     : mtval    = wdata;
+                        CsrAddr::MIP       : mip_reg  = (wdata & MIP_WMASK) | setssip;
                         default            : {}
                     }
                     default: case csr_addr {

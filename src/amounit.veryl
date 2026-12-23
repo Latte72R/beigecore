@@ -89,11 +89,11 @@ module amounit (
         let ltu: logic = wdata <: rdata;
 
         return case amoop {
-            AMOOp::SWAP: wdata,
             AMOOp::ADD : rdata + wdata,
+            AMOOp::SWAP: wdata,
             AMOOp::XOR : rdata ^ wdata,
-            AMOOp::AND : rdata & wdata,
             AMOOp::OR  : rdata | wdata,
+            AMOOp::AND : rdata & wdata,
             AMOOp::MIN : if lts ? wdata : rdata,
             AMOOp::MAX : if !lts ? wdata : rdata,
             AMOOp::MINU: if ltu ? wdata : rdata,
