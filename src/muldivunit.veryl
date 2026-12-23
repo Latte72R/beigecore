@@ -31,12 +31,6 @@ module muldivunit (
         return if value[msb] ? ~value + 1 : value;
     }
 
-    function sext::<WIDTH_IN: u32, WIDTH_OUT: u32> (
-        value: input logic<WIDTH_IN>,
-    ) -> logic<WIDTH_OUT> {
-        return {value[msb] repeat WIDTH_OUT - WIDTH_IN, value};
-    }
-
     // multiply unit
     const MUL_OP_WIDTH : u32                  = XLEN;
     const MUL_RES_WIDTH: u32                  = MUL_OP_WIDTH * 2;
@@ -45,12 +39,12 @@ module muldivunit (
     var   mu_result    : logic<MUL_RES_WIDTH>;
 
     let mu_op1: logic<MUL_OP_WIDTH> = case funct3[1:0] {
-        2'b00, 2'b01, 2'b10: abs::<XLEN>(if is_op32 ? sext::<32, XLEN>(op1[31:0]) : op1), // MUL, MULH, MULHSU, MULW
+        2'b00, 2'b01, 2'b10: abs::<XLEN>(if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op1[31:0]) : op1), // MUL, MULH, MULHSU, MULW
         2'b11              : op1, // MULHU
         default            : 0,
     };
     let mu_op2: logic<MUL_OP_WIDTH> = case funct3[1:0] {
-        2'b00, 2'b01: abs::<XLEN>(if is_op32 ? sext::<32, XLEN>(op2[31:0]) : op2), // MUL, MULH, MULW
+        2'b00, 2'b01: abs::<XLEN>(if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op2[31:0]) : op2), // MUL, MULH, MULW
         2'b11, 2'b10: op2, // MULHU, MULHSU
         default     : 0,
     };
@@ -76,7 +70,7 @@ module muldivunit (
         value  : input logic<XLEN>,
     ) -> logic<DIV_WIDTH> {
         return case funct3[1:0] {
-            2'b00, 2'b10: abs::<DIV_WIDTH>(if is_op32 ? sext::<32, DIV_WIDTH>(value[31:0]) : value), // DIV, REM
+            2'b00, 2'b10: abs::<DIV_WIDTH>(if is_op32 ? $std::sign_extend::<UInt32, UIntX>(value[31:0]) : value), // DIV, REM
             2'b01, 2'b11: if is_op32 ? {1'b0 repeat DIV_WIDTH - 32, value[31:0]} : value, // DIVU, REMU
             default     : 0,
         };
@@ -145,7 +139,11 @@ module muldivunit (
                             result = if funct3[1] ? 0 : {1'b1, 1'b0 repeat XLEN - 1}; // REM : DIV
                         } else if du_signed_divzero {
                             state  = State::Finish;
-                            result = if funct3[1] ? (if is_op32 ? sext::<32, 64>(op1[31:0]) : op1) : '1; // REM : DIV
+                            result = if funct3[1] ?
+                                (if is_op32 ? $std::sign_extend::<UInt32, UIntX>(op1[31:0]) : op1)
+                            :
+                                '1
+                            ; // REM : DIV
                         } else {
                             state = State::WaitValid;
                         }
@@ -160,7 +158,11 @@ module muldivunit (
                     let res_mulhsu: logic<MUL_RES_WIDTH> = if op1sign_saved == 1 ? ~mu_result + 1 : mu_result;
                     state      = State::Finish;
                     result     = case funct3_saved[1:0] {
-                        2'b00  : if is_op32_saved ? sext::<32, 64>(res_signed[31:0]) : res_signed[XLEN - 1:0], // MUL, MULW
+                        2'b00  : if is_op32_saved ?
+                            $std::sign_extend::<UInt32, UIntX>(res_signed[31:0])
+                        :
+                            res_signed[XLEN - 1:0]
+                        , // MUL, MULW
                         2'b01  : res_signed[XLEN+:XLEN], // MULH
                         2'b10  : res_mulhsu[XLEN+:XLEN], // MULHSU
                         2'b11  : mu_result[XLEN+:XLEN], // MULHU
@@ -181,7 +183,7 @@ module muldivunit (
                         default: 0,
                     };
                     state  = State::Finish;
-                    result = if is_op32_saved ? sext::<32, 64>(resultX[31:0]) : resultX;
+                    result = if is_op32_saved ? $std::sign_extend::<UInt32, UIntX>(resultX[31:0]) : resultX;
                 }
                 State::Finish: state = State::Idle;
                 default      : {}

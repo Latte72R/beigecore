@@ -13,7 +13,7 @@ module alu (
         value64: input UInt64,
     ) -> UInt64 {
         if is_op32 {
-            return {value32[msb] repeat 32, value32};
+            return $std::sign_extend::<UInt32, UInt64>(value32);
         } else {
             return value64;
         }
