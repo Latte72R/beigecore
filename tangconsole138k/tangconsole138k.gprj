@@ -32,6 +32,7 @@
         <File path="../target/sifive_test_finisher.sv" type="file.verilog" enable="1"/>
         <File path="../target/uart_if.sv" type="file.verilog" enable="1"/>
         <File path="../target/uart16550.sv" type="file.verilog" enable="1"/>
+        <File path="../target/uart_serial.sv" type="file.verilog" enable="1"/>
         <File path="../target/util.sv" type="file.verilog" enable="1"/>
         <File path="../target/dual_port_memory.sv" type="file.verilog" enable="1"/>
         <File path="../target/memory.sv" type="file.verilog" enable="1"/>

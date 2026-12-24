@@ -1,10 +1,10 @@
 module OSC #(parameter FREQ_DIV = 100)(output bit OSCOUT);
-    always #1 OSCOUT = ~OSCOUT;
+    always #5 OSCOUT = ~OSCOUT;
 endmodule
 
 module tb;
     wire [7:0] led;
-    console #(.ROM("led.hex")) dut (.led(led));
+    console #(.ROM("led.hex")) dut (.led(led), .rx(1'b1), .tx());
     initial begin
         repeat (1000) @(negedge dut.clk);
         for (int i = 0; i <= 8; i++) begin

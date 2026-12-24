@@ -4,3 +4,7 @@
 /led.hex
 /led.elf
 /eei.sv
+
+/uart.bin
+/uart.hex
+/uart.elf
