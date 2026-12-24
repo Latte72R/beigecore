@@ -1,0 +1,47 @@
+<?xml version="1" encoding="UTF-8"?>
+<!DOCTYPE gowin-fpga-project>
+<Project>
+    <Template>FPGA</Template>
+    <Version>5</Version>
+    <Device name="GW5AST-138B" pn="GW5AST-LV138PG484AC1/I0">gw5ast138b-011</Device>
+    <FileList>
+        <File path="eei.sv" type="file.verilog" enable="1"/>
+        <File path="../target/aclint_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/bimodal_predictor.sv" type="file.verilog" enable="1"/>
+        <File path="../target/branch_target_buffer.sv" type="file.verilog" enable="1"/>
+        <File path="../target/core_data_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/core_inst_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/corectrl.sv" type="file.verilog" enable="1"/>
+        <File path="../target/brunit.sv" type="file.verilog" enable="1"/>
+        <File path="../target/csrunit.sv" type="file.verilog" enable="1"/>
+        <File path="../target/fifo.sv" type="file.verilog" enable="1"/>
+        <File path="../target/free_list.sv" type="file.verilog" enable="1"/>
+        <File path="../target/inst_decoder.sv" type="file.verilog" enable="1"/>
+        <File path="../target/inst_gen_pkg.sv" type="file.verilog" enable="1"/>
+        <File path="../target/issue_queue.sv" type="file.verilog" enable="1"/>
+        <File path="../target/membus_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/aclint_memory.sv" type="file.verilog" enable="1"/>
+        <File path="../target/amounit.sv" type="file.verilog" enable="1"/>
+        <File path="../target/memunit.sv" type="file.verilog" enable="1"/>
+        <File path="../target/mmio_controller.sv" type="file.verilog" enable="1"/>
+        <File path="../target/physical_register_file.sv" type="file.verilog" enable="1"/>
+        <File path="../target/register_mapping_table.sv" type="file.verilog" enable="1"/>
+        <File path="../target/reorder_buffer.sv" type="file.verilog" enable="1"/>
+        <File path="../target/rvc_converter.sv" type="file.verilog" enable="1"/>
+        <File path="../target/inst_fetcher.sv" type="file.verilog" enable="1"/>
+        <File path="../target/sifive_test_finisher.sv" type="file.verilog" enable="1"/>
+        <File path="../target/uart_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/uart16550.sv" type="file.verilog" enable="1"/>
+        <File path="../target/util.sv" type="file.verilog" enable="1"/>
+        <File path="../target/dual_port_memory.sv" type="file.verilog" enable="1"/>
+        <File path="../target/memory.sv" type="file.verilog" enable="1"/>
+        <File path="../dependencies/std/utility_functions/extend.sv" type="file.verilog" enable="1"/>
+        <File path="../target/alu.sv" type="file.verilog" enable="1"/>
+        <File path="../target/muldivunit.sv" type="file.verilog" enable="1"/>
+        <File path="../target/core.sv" type="file.verilog" enable="1"/>
+        <File path="../target/top.sv" type="file.verilog" enable="1"/>
+        <File path="console.sv" type="file.verilog" enable="1"/>
+        <File path="src/tangconsole138k.cst" type="file.cst" enable="1"/>
+        <File path="src/timing.sdc" type="file.sdc" enable="1"/>
+    </FileList>
+</Project>

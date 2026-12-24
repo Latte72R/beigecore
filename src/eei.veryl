@@ -58,6 +58,9 @@ package eei {
     const MMAP_UART_END  : Addr = MMAP_UART_BEGIN + 'hfff as Addr;
 
     // RAM
+    #[ifdef(TANG_CONSOLE)]
+    const RAM_ADDR_WIDTH: u32 = 10; // 8 KiB on-chip RAM
+    #[ifndef(TANG_CONSOLE)]
     const RAM_ADDR_WIDTH: u32  = 20;
     const RAM_DATA_WIDTH: u32  = 64;
     const MMAP_RAM_BEGIN: Addr = 'h8000_0000 as Addr;
