@@ -1,7 +1,7 @@
 module console #(parameter string ROM = "Z:/home/latte/beigecore/tangconsole138k/led.hex")
     (output wire [7:0] led);
     wire clk;
-    OSC #(.FREQ_DIV(100)) osc_inst (.OSCOUT(clk));
+    OSC #(.FREQ_DIV(20)) osc_inst (.OSCOUT(clk));
 
     logic [7:0] reset_n = 0;
     always_ff @(posedge clk)
