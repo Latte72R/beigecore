@@ -47,15 +47,21 @@ module bimodal_predictor (
         } else if update_valid {
             if !counter_valid[update_index] {
                 counter_valid[update_index] = 1;
-                counters[update_index]      = if update_taken ? 2'b10 : 2'b01;
+            }
+        }
+    }
+
+    #[allow(missing_reset_statement)]
+    always_ff (clk) {
+        if update_valid {
+            if !counter_valid[update_index] {
+                counters[update_index] = if update_taken ? 2'b10 : 2'b01;
             } else {
                 if update_taken {
-                    // Takenなら飽和インクリメント
                     if counters[update_index] != 2'b11 {
                         counters[update_index] += 1;
                     }
                 } else {
-                    // Not Takenなら飽和デクリメント
                     if counters[update_index] != 2'b00 {
                         counters[update_index] -= 1;
                     }

@@ -23,7 +23,7 @@ package eei {
     type RobIndex        = logic<ROB_INDEX_WIDTH>;
 
     // Physical Register File
-    const PREG_COUNT     : u32                    = 64;
+    const PREG_COUNT     : u32                    = 48;
     const PREG_ADDR_WIDTH: u32                    = 6;
     type PhysReg         = logic<PREG_ADDR_WIDTH>;
 
@@ -75,19 +75,19 @@ package eei {
         SYSCON,
     }
 
-    // アドレスからデバイスを取得する
+    // アドレスからデバイスを取得する (64-bit大小比較キャリーチェーンを等値LUT比較へ置換)
     function get_device (
         addr    : input Addr,
         dbg_addr: input Addr,
     ) -> Device {
         return switch {
-            inside addr {dbg_addr..=dbg_addr + 7}            : Device::DEBUG,
-            inside addr {MMAP_ROM_BEGIN..=MMAP_ROM_END}      : Device::ROM,
-            inside addr {MMAP_SYSCON_BEGIN..=MMAP_SYSCON_END}: Device::SYSCON,
-            inside addr {MMAP_ACLINT_BEGIN..=MMAP_ACLINT_END}: Device::ACLINT,
-            inside addr {MMAP_UART_BEGIN..=MMAP_UART_END}    : Device::UART,
-            addr >= MMAP_RAM_BEGIN                           : Device::RAM,
-            default                                          : Device::UNKNOWN,
+            inside addr {dbg_addr..=dbg_addr + 7}                          : Device::DEBUG,
+            addr[63:10] == MMAP_ROM_BEGIN[63:10]                           : Device::ROM,
+            addr[63:12] == MMAP_SYSCON_BEGIN[63:12]                        : Device::SYSCON,
+            addr[63:16] == MMAP_ACLINT_BEGIN[63:16] && addr[15:14] != 2'b11: Device::ACLINT,
+            addr[63:12] == MMAP_UART_BEGIN[63:12]                          : Device::UART,
+            addr[63:31] != 33'b0                                           : Device::RAM,
+            default                                                        : Device::UNKNOWN,
         };
     }
 
