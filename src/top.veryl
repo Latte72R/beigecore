@@ -72,18 +72,18 @@ module top #(
         poweroff               ,
     );
 
-    let i_select_rom: logic = MMAP_ROM_BEGIN <= i_membus.addr && i_membus.addr <= MMAP_ROM_END;
-    let i_select_ram: logic = i_membus.addr >= MMAP_RAM_BEGIN;
+    let i_select_rom: logic = i_membus.addr[63:10] == MMAP_ROM_BEGIN[63:10];
+    let i_select_ram: logic = i_membus.addr[63:31] != 33'b0;
 
     always_comb {
         i_ram_membus.valid = i_membus.valid && i_select_ram;
-        i_ram_membus.addr  = addr_to_memaddr::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>(i_membus.addr - MMAP_RAM_BEGIN);
+        i_ram_membus.addr  = addr_to_memaddr::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>(i_membus.addr);
         i_ram_membus.wen   = 0;
         i_ram_membus.wdata = 0;
         i_ram_membus.wmask = 0;
 
         i_rom_membus.valid = i_membus.valid && i_select_rom;
-        i_rom_membus.addr  = addr_to_memaddr::<ROM_DATA_WIDTH, ROM_ADDR_WIDTH>(i_membus.addr - MMAP_ROM_BEGIN);
+        i_rom_membus.addr  = addr_to_memaddr::<ROM_DATA_WIDTH, ROM_ADDR_WIDTH>(i_membus.addr);
         i_rom_membus.wen   = 0;
         i_rom_membus.wdata = 0;
         i_rom_membus.wmask = 0;

@@ -14,31 +14,37 @@ module branch_target_buffer (
     update_pc    : input Addr ,
     update_target: input Addr ,
 ) {
-    const INDEX_WIDTH: u32 = 6;
+    const INDEX_WIDTH: u32 = 5;
     const ENTRY_COUNT: u32 = 2 ** INDEX_WIDTH;
+    const TAG_WIDTH  : u32 = XLEN - INDEX_WIDTH - 1; // pc[63:6]
 
     let predict_index: logic<INDEX_WIDTH> = predict_pc[INDEX_WIDTH:1];
+    let update_index : logic<INDEX_WIDTH> = update_pc[INDEX_WIDTH:1];
 
-    let update_index: logic<INDEX_WIDTH> = update_pc[INDEX_WIDTH:1];
+    var valid: logic<ENTRY_COUNT>;
 
-    var valid : logic<ENTRY_COUNT>              ;
-    var tag   : Addr               [ENTRY_COUNT];
-    var target: Addr               [ENTRY_COUNT];
+    var entry_mem: logic<TAG_WIDTH + XLEN> [ENTRY_COUNT];
+
+    let r_entry: logic<TAG_WIDTH + XLEN> = entry_mem[predict_index];
 
     always_comb {
-        predict_hit = valid[predict_index] && tag[predict_index] == predict_pc;
-
-        predict_target = target[predict_index];
+        predict_hit    = valid[predict_index] && r_entry[TAG_WIDTH + XLEN - 1:XLEN]
+            == predict_pc[XLEN - 1:INDEX_WIDTH + 1] && predict_pc[0] == 1'b0;
+        predict_target = r_entry[XLEN - 1:0];
     }
 
-    #[allow(missing_reset_statement)]
     always_ff {
         if_reset {
             valid = 0;
         } else if update_valid {
-            valid[update_index]  = 1;
-            tag[update_index]    = update_pc;
-            target[update_index] = update_target;
+            valid[update_index] = 1;
+        }
+    }
+
+    #[allow(missing_reset_statement)]
+    always_ff (clk) {
+        if update_valid {
+            entry_mem[update_index] = {update_pc[XLEN - 1:INDEX_WIDTH + 1], update_target};
         }
     }
 }

@@ -59,35 +59,35 @@ module mmio_controller (
             }
             Device::ROM: {
                 rom_membus.valid = req.valid;
-                rom_membus.addr  = req.addr - MMAP_ROM_BEGIN;
+                rom_membus.addr  = {54'b0, req.addr[9:0]};
                 rom_membus.wen   = req.wen;
                 rom_membus.wdata = req.wdata;
                 rom_membus.wmask = req.wmask;
             }
             Device::SYSCON: {
                 syscon_membus.valid = req.valid;
-                syscon_membus.addr  = req.addr - MMAP_SYSCON_BEGIN;
+                syscon_membus.addr  = {52'b0, req.addr[11:0]};
                 syscon_membus.wen   = req.wen;
                 syscon_membus.wdata = req.wdata;
                 syscon_membus.wmask = req.wmask;
             }
             Device::ACLINT: {
                 aclint_membus.valid = req.valid;
-                aclint_membus.addr  = req.addr - MMAP_ACLINT_BEGIN;
+                aclint_membus.addr  = {48'b0, req.addr[15:0]};
                 aclint_membus.wen   = req.wen;
                 aclint_membus.wdata = req.wdata;
                 aclint_membus.wmask = req.wmask;
             }
             Device::UART: {
                 uart_membus.valid = req.valid;
-                uart_membus.addr  = req.addr - MMAP_UART_BEGIN;
+                uart_membus.addr  = {52'b0, req.addr[11:0]};
                 uart_membus.wen   = req.wen;
                 uart_membus.wdata = req.wdata;
                 uart_membus.wmask = req.wmask;
             }
             Device::RAM: {
                 ram_membus.valid = req.valid;
-                ram_membus.addr  = req.addr - MMAP_RAM_BEGIN;
+                ram_membus.addr  = {33'b0, req.addr[30:0]};
                 ram_membus.wen   = req.wen;
                 ram_membus.wdata = req.wdata;
                 ram_membus.wmask = req.wmask;

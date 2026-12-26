@@ -36,6 +36,15 @@ package corectrl {
         value: UIntX   ,
     }
 
+    enum ExptKind: logic<3> {
+        NONE = 3'd0,
+        ILLEGAL = 3'd1,
+        ECALL_U = 3'd2,
+        ECALL_S = 3'd3,
+        ECALL_M = 3'd4,
+        EBREAK = 3'd5,
+    }
+
     // 命令がメモリにアクセスする命令か判別する関数
     function inst_is_memop (
         ctrl: input InstCtrl,
@@ -58,19 +67,19 @@ package corectrl {
     }
 
     struct RenamedInstruction {
-        addr       : Addr         ,
-        bits       : Inst         ,
-        ctrl       : InstCtrl     ,
-        imm        : UIntX        ,
-        expt       : ExceptionInfo,
-        pred_taken : logic        ,
-        pred_target: Addr         ,
-        prs1       : PhysReg      ,
-        prs2       : PhysReg      ,
-        pdst       : PhysReg      ,
-        rob_idx    : RobIndex     ,
-        uses_rs1   : logic        ,
-        uses_rs2   : logic        ,
+        addr       : Addr    ,
+        bits       : Inst    ,
+        ctrl       : InstCtrl,
+        imm        : UIntX   ,
+        expt_kind  : ExptKind,
+        pred_taken : logic   ,
+        pred_target: Addr    ,
+        prs1       : PhysReg ,
+        prs2       : PhysReg ,
+        pdst       : PhysReg ,
+        rob_idx    : RobIndex,
+        uses_rs1   : logic   ,
+        uses_rs2   : logic   ,
     }
 
     struct RobEntry {

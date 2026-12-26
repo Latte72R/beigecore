@@ -79,14 +79,15 @@ module amounit (
         master.wmask = wmask;
     }
 
-    // AMO ALU
+    // AMO ALU (ハードウェア減算ボローでGowin LUT比較器を回避)
     function calc_amo::<W: u32> (
         amoop: input AMOOp   ,
         wdata: input logic<W>,
         rdata: input logic<W>,
     ) -> logic<W> {
-        let lts: logic = $signed(wdata) <: $signed(rdata);
-        let ltu: logic = wdata <: rdata;
+        let sub_ext: logic<W + 1> = {1'b0, wdata} - {1'b0, rdata};
+        let ltu    : logic        = sub_ext[W];
+        let lts    : logic        = if wdata[W - 1] != rdata[W - 1] ? wdata[W - 1] : sub_ext[W - 1];
 
         return case amoop {
             AMOOp::ADD : rdata + wdata,

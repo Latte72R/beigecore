@@ -19,24 +19,28 @@ module alu (
         }
     }
 
-    let add: UIntX = op1 + op2;
-    let sub: UIntX = op1 - op2;
+    let add    : UIntX           = op1 + op2;
+    let sub_ext: logic<XLEN + 1> = {1'b0, op1} - {1'b0, op2};
+    let sub    : UIntX           = sub_ext[XLEN - 1:0];
 
-    let add32: UInt32 = op1[31:0] + op2[31:0];
-    let sub32: UInt32 = op1[31:0] - op2[31:0];
+    let add32: UInt32 = add[31:0];
+    let sub32: UInt32 = sub[31:0];
 
-    let sll     : UIntX           = op1 << op2[5:0];
+    let shamt   : logic<6>        = {!ctrl.is_op32 & op2[5], op2[4:0]};
+    let sll     : UIntX           = op1 << shamt;
     let sr_input: logic<XLEN + 1> = {ctrl.funct7[5] & op1[msb], op1};
     let sr_ext  : logic<XLEN + 1> = $signed(sr_input) >>> op2[5:0];
     let sr      : UIntX           = sr_ext[XLEN - 1:0];
 
-    let sll32     : UInt32     = op1[31:0] << op2[4:0];
+    let sll32     : UInt32     = sll[31:0];
     let sr32_input: logic <33> = {ctrl.funct7[5] & op1[31], op1[31:0]};
     let sr32_ext  : logic <33> = $signed(sr32_input) >>> op2[4:0];
     let sr32      : UInt32     = sr32_ext[31:0];
 
-    let slt : UIntX = {1'b0 repeat XLEN - 1, $signed(op1) <: $signed(op2)};
-    let sltu: UIntX = {1'b0 repeat XLEN - 1, op1 <: op2};
+    let sltu_b: logic = sub_ext[XLEN];
+    let slt_b : logic = if op1[XLEN - 1] != op2[XLEN - 1] ? op1[XLEN - 1] : sub_ext[XLEN - 1];
+    let slt   : UIntX = {1'b0 repeat XLEN - 1, slt_b};
+    let sltu  : UIntX = {1'b0 repeat XLEN - 1, sltu_b};
 
     always_comb {
         if ctrl.is_aluop {

@@ -152,21 +152,26 @@ module muldivunit (
                     }
                 }
                 State::WaitValid: if is_mul && mu_rvalid {
-                    let res_signed: logic<MUL_RES_WIDTH> = if op1sign_saved != op2sign_saved ?
-                        ~mu_result + 1
+                    // 128-bit 2の補数否定を lo==0 判定で上下64-bit並列加算へ分割
+                    let lo_zero      : logic = mu_result[XLEN - 1:0] == 0;
+                    let neg_lo       : UIntX = ~mu_result[XLEN - 1:0] + 64'd1;
+                    let neg_hi       : UIntX = ~mu_result[MUL_RES_WIDTH - 1:XLEN] + {63'd0, lo_zero};
+                    let res_signed_lo: UIntX = if op1sign_saved != op2sign_saved ? neg_lo : mu_result[XLEN - 1:0];
+                    let res_signed_hi: UIntX = if op1sign_saved != op2sign_saved ?
+                        neg_hi
                     :
-                        mu_result
+                        mu_result[MUL_RES_WIDTH - 1:XLEN]
                     ;
-                    let res_mulhsu: logic<MUL_RES_WIDTH> = if op1sign_saved == 1 ? ~mu_result + 1 : mu_result;
-                    state      = State::Finish;
-                    result     = case funct3_saved[1:0] {
+                    let res_mulhsu_hi: UIntX = if op1sign_saved == 1 ? neg_hi : mu_result[MUL_RES_WIDTH - 1:XLEN];
+                    state         = State::Finish;
+                    result        = case funct3_saved[1:0] {
                         2'b00  : if is_op32_saved ?
-                            $std::sign_extend::<UInt32, UIntX>(res_signed[31:0])
+                            $std::sign_extend::<UInt32, UIntX>(res_signed_lo[31:0])
                         :
-                            res_signed[XLEN - 1:0]
+                            res_signed_lo
                         , // MUL, MULW
-                        2'b01  : res_signed[XLEN+:XLEN], // MULH
-                        2'b10  : res_mulhsu[XLEN+:XLEN], // MULHSU
+                        2'b01  : res_signed_hi, // MULH
+                        2'b10  : res_mulhsu_hi, // MULHSU
                         2'b11  : mu_result[XLEN+:XLEN], // MULHU
                         default: 0,
                     };
@@ -331,8 +336,6 @@ module divunit #(
     quotient : output logic<WIDTH>,
     remainder: output logic<WIDTH>,
 ) {
-    const STEP: u32 = 2;
-
     enum State {
         Idle,
         ZeroCheck,
@@ -340,63 +343,75 @@ module divunit #(
         Finish,
     }
 
-    var state         : State           ;
-    var dividend_saved: logic<WIDTH * 2>;
-    var divisor_saved : logic<WIDTH * 2>;
-    var next_dividend : logic<WIDTH * 2>;
-    var next_divisor  : logic<WIDTH * 2>;
-    var next_quotient : logic<WIDTH>    ;
+    var state       : State           ;
+    var rem_reg     : logic<WIDTH>    ;
+    var dividend_reg: logic<WIDTH>    ;
+    var divisor_reg : logic<WIDTH>    ;
+    var divisor3_reg: logic<WIDTH + 2>;
+    var sub_count   : logic<7>        ;
+
+    var qbit    : logic<2>    ;
+    var next_rem: logic<WIDTH>;
 
     always_comb {
         rvalid    = state == State::Finish;
-        remainder = dividend_saved[WIDTH - 1:0];
+        remainder = rem_reg;
 
-        var qbit         : logic<STEP>     ;
-        var dividend_work: logic<WIDTH * 2>;
-        var divisor_work : logic<WIDTH * 2>;
-        dividend_work = dividend_saved;
-        divisor_work  = divisor_saved;
-        for i in 0..STEP {
-            qbit[STEP - i - 1] =   dividend_work >= divisor_work;
-            dividend_work      =   if qbit[STEP - i - 1] ? dividend_work - divisor_work : dividend_work;
-            divisor_work       >>= 1;
+        let trial: logic<WIDTH + 2> = {rem_reg, dividend_reg[WIDTH - 1:WIDTH - 2]};
+        let sub1 : logic<WIDTH + 3> = {1'b0, trial} - {3'b0, divisor_reg};
+        let sub2 : logic<WIDTH + 3> = {1'b0, trial} - {2'b0, divisor_reg, 1'b0};
+        let sub3 : logic<WIDTH + 3> = {1'b0, trial} - {1'b0, divisor3_reg};
+
+        if !sub3[WIDTH + 2] {
+            qbit     = 2'b11;
+            next_rem = sub3[WIDTH - 1:0];
+        } else if !sub2[WIDTH + 2] {
+            qbit     = 2'b10;
+            next_rem = sub2[WIDTH - 1:0];
+        } else if !sub1[WIDTH + 2] {
+            qbit     = 2'b01;
+            next_rem = sub1[WIDTH - 1:0];
+        } else {
+            qbit     = 2'b00;
+            next_rem = trial[WIDTH - 1:0];
         }
-
-        next_dividend = dividend_work;
-        next_divisor  = divisor_work;
-        next_quotient = (quotient << STEP) + {1'b0 repeat WIDTH - STEP, qbit};
     }
 
-    var sub_count: u32;
     always_ff {
         if_reset {
-            state          = State::Idle;
-            quotient       = 0;
-            sub_count      = 0;
-            dividend_saved = 0;
-            divisor_saved  = 0;
+            state        = State::Idle;
+            quotient     = 0;
+            sub_count    = 0;
+            rem_reg      = 0;
+            dividend_reg = 0;
+            divisor_reg  = 0;
+            divisor3_reg = 0;
         } else {
             case state {
                 State::Idle     : if valid {
-                    state          = State::ZeroCheck;
-                    dividend_saved = {1'b0 repeat WIDTH, dividend};
-                    divisor_saved  = {1'b0, divisor, 1'b0 repeat WIDTH - 1};
-                    quotient       = 0;
-                    sub_count      = 0;
+                    state        = State::ZeroCheck;
+                    rem_reg      = 0;
+                    dividend_reg = dividend;
+                    divisor_reg  = divisor;
+                    divisor3_reg = 0;
+                    quotient     = 0;
+                    sub_count    = 0;
                 }
-                State::ZeroCheck: if divisor_saved == 0 {
+                State::ZeroCheck: if divisor_reg == 0 {
                     state    = State::Finish;
                     quotient = '1;
+                    rem_reg  = dividend_reg;
                 } else {
-                    state = State::SubLoop;
+                    state        = State::SubLoop;
+                    divisor3_reg = {1'b0, divisor_reg, 1'b0} + {2'b0, divisor_reg};
                 }
-                State::SubLoop  : if sub_count == WIDTH {
+                State::SubLoop  : if sub_count == WIDTH[6:0] {
                     state = State::Finish;
                 } else {
-                    dividend_saved =  next_dividend;
-                    divisor_saved  =  next_divisor;
-                    quotient       =  next_quotient;
-                    sub_count      += STEP;
+                    rem_reg      =  next_rem;
+                    dividend_reg =  dividend_reg << 2;
+                    quotient     =  {quotient[WIDTH - 3:0], qbit};
+                    sub_count    += 7'd2;
                 }
                 State::Finish   : state = State::Idle;
                 default         : {}

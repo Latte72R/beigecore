@@ -256,6 +256,7 @@ independent:
     check t2, 43
 #elif CASE == 22
     li a0, 17
+    nop # Align dispatch with the second-stage ALU writeback.
 consumer:
     add a1, a0, a0
     check a1, 34
@@ -264,9 +265,9 @@ consumer:
 product:
     mul t0, a0, a0
     nop
+    nop # Align the load with multiply and ALU completion.
 load:
     ld t1, 0(s1)
-    nop
 alu:
     addi t2, a0, 1
     add a1, t0, t1

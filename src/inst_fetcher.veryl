@@ -192,6 +192,19 @@ module inst_fetcher (
     let redirect_addr  : Addr = {core_if.next_pc[XLEN - 1:3], 3'b0};
     let prediction_addr: Addr = {core_if.redirect_fetch_pc[XLEN - 1:3], 3'b0};
 
+    // 61-bit +1 インクリメンタを 16-bit ブロック Carry-Skip 化し、Gowin の 25段 LUT リップルを回避
+    let p_hi                : logic<61> = prediction_addr[XLEN - 1:3];
+    let c16                 : logic     = &p_hi[15:0];
+    let c32                 : logic     = c16 && &p_hi[31:16];
+    let c48                 : logic     = c32 && &p_hi[47:32];
+    let inc0                : logic<16> = p_hi[15:0] + 16'd1;
+    let inc1                : logic<16> = p_hi[31:16] + 16'd1;
+    let inc2                : logic<16> = p_hi[47:32] + 16'd1;
+    let inc3                : logic<13> = p_hi[60:48] + 13'd1;
+    let prediction_next_addr: Addr      = {
+        if c48 ? inc3 : p_hi[60:48], if c32 ? inc2 : p_hi[47:32], if c16 ? inc1 : p_hi[31:16], inc0, 3'b0
+    };
+
     always_comb {
         mem_if.valid = 0;
         mem_if.addr  = 0;
@@ -228,9 +241,9 @@ module inst_fetcher (
         } else {
             if core_if.is_redirect {
                 if core_if.pred_fetch_request && prediction_addr == redirect_addr && mem_if.valid && mem_if.ready {
-                    fetch_pc           = redirect_addr + 8;
+                    fetch_pc           = prediction_next_addr;
                     fetch_requested    = 1;
-                    fetch_pc_requested = redirect_addr;
+                    fetch_pc_requested = prediction_addr;
                 } else {
                     fetch_pc           = redirect_addr;
                     fetch_requested    = 0;
