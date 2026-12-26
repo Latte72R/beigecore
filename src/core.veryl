@@ -192,8 +192,6 @@ module core (
     var alu_read2_data   : UIntX  ;
     var loadu_read_addr  : PhysReg;
     var loadu_read_data  : UIntX  ;
-    var storeu_read1_addr: PhysReg;
-    var storeu_read1_data: UIntX  ;
     var storeu_read2_addr: PhysReg;
     var storeu_read2_data: UIntX  ;
     var mdu_read1_addr   : PhysReg;
@@ -282,8 +280,19 @@ module core (
     var csru_intr_accept : logic;
     var csru_intr_pc     : Addr ;
 
-    var dispatch_rs1_ready: logic;
-    var dispatch_rs2_ready: logic;
+    var dispatch_rs1_ready    : logic             ;
+    var dispatch_rs2_ready    : logic             ;
+    var alu_dispatch_rs1_ready: logic             ;
+    var alu_dispatch_rs2_ready: logic             ;
+    var alu_early_wakeup_valid: logic             ;
+    var alu_early_wakeup_pdst : PhysReg           ;
+    var alu_ex_valid          : logic             ;
+    var alu_ex_data           : RenamedInstruction;
+    var alu_ex_r1             : UIntX             ;
+    var alu_ex_r2             : UIntX             ;
+    var alu_ex_byp1           : logic             ;
+    var alu_ex_byp2           : logic             ;
+    var alu_wb_saved          : UIntX             ;
 
     always_ff {
         if_reset {
@@ -389,6 +398,10 @@ module core (
             || (mdu_write_valid && mdu_write_addr == dispatch_data.prs2)
             || (csru_write_valid && csru_write_addr == dispatch_data.prs2);
 
+        alu_dispatch_rs1_ready = dispatch_rs1_ready
+            || (alu_early_wakeup_valid && alu_early_wakeup_pdst == dispatch_data.prs1);
+        alu_dispatch_rs2_ready = dispatch_rs2_ready
+            || (alu_early_wakeup_valid && alu_early_wakeup_pdst == dispatch_data.prs2);
         // dispatch_data を代入
         alu_dispatch_data   = dispatch_data;
         load_dispatch_data  = dispatch_data;
@@ -424,20 +437,17 @@ module core (
     }
 
     ///////////////////////////////// Execution /////////////////////////////////
+    let mem_sel_store: logic = storeu_oldest_valid && rob_head_valid && rob_head_idx == storeu_oldest_data.rob_idx;
 
     always_comb {
-        let prf_sel_store    : logic = storeu_oldest_valid && rob_head_valid && rob_head_idx
-            == storeu_oldest_data.rob_idx;
         let prf_sel_csr      : logic = csru_oldest_valid && rob_head_valid && rob_head_idx == csru_oldest_data.rob_idx;
         alu_read1_addr    = alu_issue_data.prs1;
         alu_read2_addr    = alu_issue_data.prs2;
-        loadu_read_addr   = if prf_sel_store ? storeu_oldest_data.prs1 : load_issue_data.prs1;
-        storeu_read1_addr = loadu_read_addr;
+        loadu_read_addr   = if mem_sel_store ? storeu_oldest_data.prs1 : load_issue_data.prs1;
         storeu_read2_addr = if prf_sel_csr ? csru_oldest_data.prs1 : storeu_oldest_data.prs2;
         csru_read_addr    = storeu_read2_addr;
         mdu_read1_addr    = mdu_issue_data.prs1;
         mdu_read2_addr    = mdu_issue_data.prs2;
-        storeu_read1_data = loadu_read_data;
         csru_read_data    = storeu_read2_data;
     }
 
@@ -445,25 +455,35 @@ module core (
     // *_done      実行ユニットの処理結果が有効
     // *_complete  ROB completeポートを獲得
 
-    ///////////////////////////////// ALU / Branch Execution /////////////////////////////////
+    ///////////////////////////////// ALU / Branch Execution (2-Stage: Issue/PRF -> EX/WB) /////////////////////////////////
+
+    let alu_s1_is_fence_i: logic = alu_issue_data.bits[6:0] == OP_MISC_MEM && alu_issue_data.bits[14:12] == 3'b001;
+    let alu_s1_at_head   : logic = rob_head_valid && rob_head_idx == alu_issue_data.rob_idx;
+
+    always_comb {
+        alu_early_wakeup_valid = alu_issue_fire && alu_issue_data.ctrl.rwb_en && alu_issue_data.bits[11:7] != 0;
+        alu_early_wakeup_pdst  = alu_issue_data.pdst;
+    }
+
+    let alu_ex_r1_fwd: UIntX = if alu_ex_byp1 ? alu_wb_saved : alu_ex_r1;
+    let alu_ex_r2_fwd: UIntX = if alu_ex_byp2 ? alu_wb_saved : alu_ex_r2;
 
     var alu_op1: UIntX;
     var alu_op2: UIntX;
 
     always_comb {
-        case alu_issue_data.ctrl.itype {
+        case alu_ex_data.ctrl.itype {
             InstType::R, InstType::B: {
-                // p0 は常に 0 のため areg==0 の追加 MUX 不要
-                alu_op1 = alu_read1_data;
-                alu_op2 = alu_read2_data;
+                alu_op1 = alu_ex_r1_fwd;
+                alu_op2 = alu_ex_r2_fwd;
             }
             InstType::I, InstType::S: {
-                alu_op1 = alu_read1_data;
-                alu_op2 = alu_issue_data.imm;
+                alu_op1 = alu_ex_r1_fwd;
+                alu_op2 = alu_ex_data.imm;
             }
             InstType::U, InstType::J: {
-                alu_op1 = alu_issue_data.addr;
-                alu_op2 = alu_issue_data.imm;
+                alu_op1 = alu_ex_data.addr;
+                alu_op2 = alu_ex_data.imm;
             }
             default: {
                 alu_op1 = 0;
@@ -472,58 +492,86 @@ module core (
         }
     }
 
-    let alu_is_fence_i: logic = alu_issue_data.bits[6:0] == OP_MISC_MEM && alu_issue_data.bits[14:12] == 3'b001;
-    let alu_at_head   : logic = rob_head_valid && rob_head_idx == alu_issue_data.rob_idx;
+    let alu_is_fence_i: logic = alu_ex_data.bits[6:0] == OP_MISC_MEM && alu_ex_data.bits[14:12] == 3'b001;
     assign fencei_redirect = alu_complete && alu_is_fence_i;
 
     var alu_result: UIntX;
     inst alu_alu: alu (
-        ctrl  : alu_issue_data.ctrl,
-        op1   : alu_op1            ,
-        op2   : alu_op2            ,
-        result: alu_result         ,
+        ctrl  : alu_ex_data.ctrl,
+        op1   : alu_op1         ,
+        op2   : alu_op2         ,
+        result: alu_result      ,
     );
 
-    let alu_is_br  : logic = inst_is_br(alu_issue_data.ctrl);
-    let alu_is_jalr: logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::I;
-    // let alu_is_jal : logic = alu_issue_data.ctrl.is_jump && alu_issue_data.ctrl.itype == InstType::J;
+    let alu_is_br  : logic = inst_is_br(alu_ex_data.ctrl);
+    let alu_is_jalr: logic = alu_ex_data.ctrl.is_jump && alu_ex_data.ctrl.itype == InstType::I;
 
     let alu_jalr_target: Addr = {alu_result[XLEN - 1:1], 1'b0};
 
-    // キャリー伝播ゼロの 3-input CSA 等値判定: ((alu_read1_data + imm) & ~1) == pred_target
-    let jalr_expected    : Addr  = {alu_issue_data.pred_target[XLEN - 1:1], alu_read1_data[0] ^ alu_issue_data.imm[0]};
+    // キャリー伝播ゼロの 3-input CSA 等値判定: ((alu_ex_r1_fwd + imm) & ~1) == pred_target
+    let jalr_expected    : Addr  = {alu_ex_data.pred_target[XLEN - 1:1], alu_ex_r1_fwd[0] ^ alu_ex_data.imm[0]};
     let jalr_inv_exp     : Addr  = ~jalr_expected;
-    let jalr_csa_s       : Addr  = alu_read1_data ^ alu_issue_data.imm ^ jalr_inv_exp;
-    let jalr_csa_k       : Addr  = (alu_read1_data & alu_issue_data.imm) | (alu_issue_data.imm & jalr_inv_exp)
-        | (alu_read1_data & jalr_inv_exp);
-    let jalr_target_match: logic = !alu_issue_data.pred_target[0] && &(jalr_csa_s ^ {jalr_csa_k[XLEN - 2:0], 1'b0});
+    let jalr_csa_s       : Addr  = alu_ex_r1_fwd ^ alu_ex_data.imm ^ jalr_inv_exp;
+    let jalr_csa_k       : Addr  = (alu_ex_r1_fwd & alu_ex_data.imm) | (alu_ex_data.imm & jalr_inv_exp)
+        | (alu_ex_r1_fwd & jalr_inv_exp);
+    let jalr_target_match: logic = !alu_ex_data.pred_target[0] && &(jalr_csa_s ^ {jalr_csa_k[XLEN - 2:0], 1'b0});
 
     var branch_taken: logic;
     inst alu_bru: brunit (
-        funct3: alu_issue_data.ctrl.funct3,
-        op1   : alu_read1_data            ,
-        op2   : alu_read2_data            ,
-        take  : branch_taken              ,
+        funct3: alu_ex_data.ctrl.funct3,
+        op1   : alu_ex_r1_fwd          ,
+        op2   : alu_ex_r2_fwd          ,
+        take  : branch_taken           ,
     );
 
-    let branch_mispredict: logic = alu_issue_valid
-        && ((alu_is_br && alu_issue_data.pred_taken != branch_taken)
-            || (alu_is_jalr && (alu_issue_data.pred_taken != 1 || !jalr_target_match)));
+    let branch_mispredict: logic = alu_complete
+        && ((alu_is_br && alu_ex_data.pred_taken != branch_taken)
+            || (alu_is_jalr && (alu_ex_data.pred_taken != 1 || !jalr_target_match)));
 
-    let alu_writes_rd: logic = alu_issue_valid && alu_issue_data.ctrl.rwb_en && alu_issue_data.bits[11:7] != 0;
+    let alu_writes_rd: logic = alu_complete && alu_ex_data.ctrl.rwb_en && alu_ex_data.bits[11:7] != 0;
 
     let alu_writeback_data: UIntX = switch {
-        alu_issue_data.ctrl.is_jump: alu_next_pc,
-        alu_issue_data.ctrl.is_lui : alu_issue_data.imm,
-        default                    : alu_result,
+        alu_ex_data.ctrl.is_jump: alu_next_pc,
+        alu_ex_data.ctrl.is_lui : alu_ex_data.imm,
+        default                 : alu_result,
     };
 
     always_comb {
-        alu_next_pc = alu_issue_data.addr + (if alu_issue_data.ctrl.is_rvc ? 2 : 4);
+        alu_next_pc = alu_ex_data.addr + (if alu_ex_data.ctrl.is_rvc ? 2 : 4);
 
-        alu_write_valid = alu_writes_rd && alu_issue_fire;
-        alu_write_addr  = alu_issue_data.pdst;
+        alu_write_valid = alu_writes_rd;
+        alu_write_addr  = alu_ex_data.pdst;
         alu_write_data  = alu_writeback_data;
+    }
+
+    always_ff {
+        if_reset {
+            alu_ex_valid = 0;
+            alu_ex_data  = '0;
+            alu_ex_r1    = 0;
+            alu_ex_r2    = 0;
+            alu_ex_byp1  = 0;
+            alu_ex_byp2  = 0;
+            alu_wb_saved = 0;
+        } else {
+            if alu_write_valid {
+                alu_wb_saved = alu_write_data;
+            }
+            if csr_redirect {
+                alu_ex_valid = 0;
+                alu_ex_byp1  = 0;
+                alu_ex_byp2  = 0;
+            } else {
+                alu_ex_valid = alu_issue_fire;
+                if alu_issue_fire {
+                    alu_ex_data = alu_issue_data;
+                    alu_ex_r1   = alu_read1_data;
+                    alu_ex_r2   = alu_read2_data;
+                    alu_ex_byp1 = alu_write_valid && alu_issue_data.prs1 == alu_write_addr;
+                    alu_ex_byp2 = alu_write_valid && alu_issue_data.prs2 == alu_write_addr;
+                }
+            }
+        }
     }
 
     ///////////////////////////////// MDU Execution /////////////////////////////////
@@ -574,10 +622,8 @@ module core (
 
     ///////////////////////////////// Load/Store Execution /////////////////////////////////
 
-    let mem_sel_store : logic = storeu_oldest_valid && rob_head_valid && rob_head_idx == storeu_oldest_data.rob_idx;
     let mem_issue_imm : UIntX = if mem_sel_store ? storeu_oldest_data.imm : load_issue_data.imm;
     let mem_issue_addr: Addr  = loadu_read_data + mem_issue_imm;
-    let load_addr     : Addr  = mem_issue_addr;
 
     always_comb {
         memu_input_ctrl = if mem_sel_store ? storeu_oldest_data.ctrl : load_issue_data.ctrl;
@@ -585,21 +631,22 @@ module core (
         memu_input_rs2  = if mem_sel_store ? storeu_read2_data : 0;
     }
 
-    // MEMU投入と並行して判定し、許可したLoadだけ次サイクルにIQから取り除く。
-    let load_device : Device = get_device(mem_issue_addr, DBG_ADDR);
-    let load_at_head: logic  = rob_head_valid && rob_head_idx == load_issue_data.rob_idx;
-    var retry_load  : logic ;
-
+    // MEMUの登録済みアドレスを使い、バス要求の前に投機的なMMIOを止める。
+    var load_pending  : logic;
+    var load_at_head_q: logic;
     always_ff {
         if_reset {
-            retry_load     = 0;
-            load_pop_valid = 0;
+            load_pending   = 0;
+            load_at_head_q = 0;
         } else {
-            let allowed       : logic = load_at_head || load_device == Device::RAM || load_device == Device::ROM;
-            retry_load     = load_issue_fire && !allowed;
-            load_pop_valid = load_issue_fire && allowed;
+            load_pending   = load_issue_fire;
+            load_at_head_q = rob_head_valid && rob_head_idx == load_issue_data.rob_idx;
         }
     }
+    let load_device: Device = get_device(d_membus.addr, DBG_ADDR);
+    let retry_load : logic  = load_pending && !load_at_head_q && load_device != Device::RAM && load_device
+        != Device::ROM;
+    assign load_pop_valid = load_pending && !retry_load;
 
     inst memu: memunit (
         clk   : clk                                                                  ,
@@ -657,10 +704,30 @@ module core (
     var csru_trap_vector: Addr ;
     var csru_trap_return: logic;
 
+    // CSRは直列発行なので、完了までactive_entryを保持して例外判定と書き戻しを分ける。
+    var csr_target_q: Addr ;
+    var csr_return_q: logic;
+    var csr_result_q: UIntX;
+    always_ff {
+        if_reset {
+            csru_complete = 0;
+            csr_redirect  = 0;
+            csr_target_q  = 0;
+            csr_return_q  = 0;
+            csr_result_q  = 0;
+        } else {
+            csru_complete = csru_active;
+            csr_redirect  = csru_raise_trap;
+            csr_target_q  = csru_trap_vector;
+            csr_return_q  = csru_trap_return;
+            csr_result_q  = csru_result;
+        }
+    }
+
     let csru_at_head: logic = csr_issue_valid && rob_head_valid && rob_head_idx == csr_issue_data.rob_idx;
 
     assign csru_intr_accept = csru_intr_pending && !rob_head_valid && !mdu_active && !memu_active && !csru_active
-        && !rob_rollback_busy && !rob_rollback_request;
+        && !rob_rollback_busy && !rob_rollback_request && !csr_redirect && !csru_complete;
 
     assign csru_intr_pc = next_dispatch_pc;
 
@@ -736,7 +803,7 @@ module core (
             csru_active          = 0;
             csru_active_entry    = '0;
             csru_active_rs1_data = 0;
-        } else if csru_complete {
+        } else if csru_active {
             csru_active = 0;
         } else if csr_issue_fire {
             csru_active          = 1;
@@ -762,13 +829,17 @@ module core (
         // MDUがidleなら実行開始・継続
         mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_active;
         // CSRはROB先頭かつoperand readyなら実行
-        csr_issue_fire = !csru_active && csr_issue_valid && csru_at_head;
+        csr_issue_fire = !csru_active && !csru_complete && !csr_redirect && csr_issue_valid && csru_at_head;
         // ALUは(fence_iでないまたはROB先頭)かつoperand readyなら実行開始・継続
-        alu_issue_fire = alu_issue_valid && (!alu_is_fence_i || alu_at_head);
+        alu_issue_fire = alu_issue_valid && (!alu_s1_is_fence_i || (alu_s1_at_head && !alu_ex_valid)) && !csr_redirect
+            && !mispredict_redirect;
     }
 
     always_comb {
-        alu_complete = alu_issue_fire;
+        let alu_ex_killed: logic = mispredict_squash && alu_ex_valid
+            && (alu_ex_data.rob_idx - mispredict_squash_head_idx)
+            >: (mispredict_squash_idx - mispredict_squash_head_idx);
+        alu_complete  = alu_ex_valid && !alu_ex_killed && !csr_redirect;
 
         // 内部の演算が完了したか
         mdu_response_done = mdu_active && mdu_result_valid;
@@ -785,7 +856,6 @@ module core (
         mdu_complete  = mdu_response_done && !mdu_kill_effective;
         memu_complete = memu_response_done && !memu_kill_effective;
 
-        csru_complete = csru_active;
     }
 
     always_comb {
@@ -795,10 +865,10 @@ module core (
         loadu_write_data  = memu_result;
 
         csru_write_valid       = csru_complete && csru_active_entry.ctrl.rwb_en && csru_active_entry.bits[11:7] != 0
-            && !csru_raise_trap;
+            && !csr_redirect;
         csru_write_addr        = csru_active_entry.pdst;
-        csru_write_data        = csru_result;
-        csr_exception_redirect = csru_complete && csru_raise_trap && !csru_trap_return;
+        csru_write_data        = csr_result_q;
+        csr_exception_redirect = csru_complete && csr_redirect && !csr_return_q;
 
         mdu_write_valid = mdu_complete && mdu_active_entry.ctrl.rwb_en && mdu_active_entry.bits[11:7] != 0;
         mdu_write_addr  = mdu_active_entry.pdst;
@@ -807,7 +877,7 @@ module core (
 
     let branch_actual_next_pc: Addr = switch {
         alu_is_jalr : alu_jalr_target,
-        branch_taken: alu_issue_data.addr + alu_issue_data.imm,
+        branch_taken: alu_ex_data.addr + alu_ex_data.imm,
         default     : alu_next_pc,
     };
 
@@ -820,10 +890,9 @@ module core (
 
     always_comb {
         mispredict_redirect = mispredict_redirect_q;
-        csr_redirect        = csru_raise_trap;
 
         recovery_redirect_valid = mispredict_redirect || csr_redirect;
-        recovery_redirect_pc    = if csr_redirect ? csru_trap_vector : mispredict_target_q;
+        recovery_redirect_pc    = if csr_redirect ? csr_target_q : mispredict_target_q;
     }
 
     always_ff {
@@ -862,13 +931,13 @@ module core (
             if csr_exception_redirect {
                 rob_rollback_stop_idx = csru_active_entry.rob_idx;
             } else if mispredict_fire {
-                rob_rollback_stop_idx      = alu_issue_data.rob_idx + 1;
-                mispredict_squash_idx      = alu_issue_data.rob_idx;
+                rob_rollback_stop_idx      = alu_ex_data.rob_idx + 1;
+                mispredict_squash_idx      = alu_ex_data.rob_idx;
                 mispredict_squash_head_idx = rob_head_idx;
                 mispredict_target_q        = branch_actual_next_pc;
-                mispredict_pc_q            = alu_issue_data.addr;
-                mispredict_bits_q          = alu_issue_data.bits;
-                mispredict_rob_idx_q       = alu_issue_data.rob_idx;
+                mispredict_pc_q            = alu_ex_data.addr;
+                mispredict_bits_q          = alu_ex_data.bits;
+                mispredict_rob_idx_q       = alu_ex_data.rob_idx;
             }
         }
     }
@@ -909,7 +978,7 @@ module core (
             spec_branch_pending = 0;
         } else if recovery_redirect_valid {
             spec_branch_pending = 0;
-        } else if alu_complete && (alu_is_jalr || inst_is_br(alu_issue_data.ctrl)) && !branch_mispredict {
+        } else if alu_complete && (alu_is_jalr || inst_is_br(alu_ex_data.ctrl)) && !branch_mispredict {
             spec_branch_pending = 0;
         } else if dispatch_fire && ids_is_spec_branch {
             spec_branch_pending = 1;
@@ -958,9 +1027,9 @@ module core (
                     $display(
                         "K\t%0d\tC\t%0d\t%h\t%h",
                         trace_cycle,
-                        alu_issue_data.rob_idx,
-                        alu_issue_data.addr,
-                        alu_issue_data.bits,
+                        alu_ex_data.rob_idx,
+                        alu_ex_data.addr,
+                        alu_ex_data.bits,
                     );
                 }
                 if memu_complete {
@@ -1004,8 +1073,8 @@ module core (
                     $display(
                         "K\t%0d\tR\tBACKEND\t%h\t%h\t%h",
                         trace_cycle,
-                        csr_issue_data.addr,
-                        csr_issue_data.bits,
+                        csru_active_entry.addr,
+                        csru_active_entry.bits,
                         recovery_redirect_pc,
                     );
                 } else if recovery_redirect_valid {
@@ -1036,9 +1105,9 @@ module core (
         predict_taken: bimodal_pred_taken,
         predict_valid: bimodal_pred_valid,
 
-        update_valid: alu_issue_fire && inst_is_br(alu_issue_data.ctrl),
-        update_pc   : alu_issue_data.addr                              ,
-        update_taken: branch_taken                                     ,
+        update_valid: alu_complete && inst_is_br(alu_ex_data.ctrl),
+        update_pc   : alu_ex_data.addr                            ,
+        update_taken: branch_taken                                ,
     );
 
     inst btb: branch_target_buffer (
@@ -1049,9 +1118,9 @@ module core (
         predict_hit   : btb_hit   ,
         predict_target: btb_target,
 
-        update_valid : alu_issue_fire && alu_is_jalr,
-        update_pc    : alu_issue_data.addr          ,
-        update_target: alu_jalr_target              ,
+        update_valid : alu_complete && alu_is_jalr,
+        update_pc    : alu_ex_data.addr           ,
+        update_target: alu_jalr_target            ,
     );
 
     ///////////////////////////////// Issue Queues /////////////////////////////////
@@ -1068,20 +1137,20 @@ module core (
         squash_head_idx: mispredict_squash_head_idx,
         squash_idx     : mispredict_squash_idx     ,
 
-        dispatch_valid    : alu_dispatch_valid,
-        dispatch_ready    : alu_dispatch_ready,
-        dispatch_data     : alu_dispatch_data ,
-        dispatch_rs1_ready: dispatch_rs1_ready,
-        dispatch_rs2_ready: dispatch_rs2_ready,
+        dispatch_valid    : alu_dispatch_valid    ,
+        dispatch_ready    : alu_dispatch_ready    ,
+        dispatch_data     : alu_dispatch_data     ,
+        dispatch_rs1_ready: alu_dispatch_rs1_ready,
+        dispatch_rs2_ready: alu_dispatch_rs2_ready,
 
-        wakeup0_valid: alu_write_valid  ,
-        wakeup0_pdst : alu_write_addr   ,
-        wakeup1_valid: loadu_write_valid,
-        wakeup1_pdst : loadu_write_addr ,
-        wakeup2_valid: mdu_write_valid  ,
-        wakeup2_pdst : mdu_write_addr   ,
-        wakeup3_valid: csru_write_valid ,
-        wakeup3_pdst : csru_write_addr  ,
+        wakeup0_valid: alu_early_wakeup_valid,
+        wakeup0_pdst : alu_early_wakeup_pdst ,
+        wakeup1_valid: loadu_write_valid     ,
+        wakeup1_pdst : loadu_write_addr      ,
+        wakeup2_valid: mdu_write_valid       ,
+        wakeup2_pdst : mdu_write_addr        ,
+        wakeup3_valid: csru_write_valid      ,
+        wakeup3_pdst : csru_write_addr       ,
 
         issue_valid: alu_issue_valid       ,
         issue_data : alu_issue_data        ,
@@ -1247,8 +1316,8 @@ module core (
         allocate_data : rob_allocate_data ,
         allocate_idx  : rob_allocate_idx  ,
 
-        complete0_valid: alu_complete          ,
-        complete0_idx  : alu_issue_data.rob_idx,
+        complete0_valid: alu_complete       ,
+        complete0_idx  : alu_ex_data.rob_idx,
 
         complete1_valid: memu_complete            ,
         complete1_idx  : memu_active_entry.rob_idx,

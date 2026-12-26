@@ -22,6 +22,19 @@ PMOD0 に PMOD-LEDx8 を接続する。内蔵 OSC（公称 210 MHz を 20 分周
 
 ## FPGA 資源とタイミング
 
+### w11 の測定条件
+
+既定のクロックは 10.5 MHz。w11 の周波数評価では [console.sv](console.sv) の
+`FREQ_DIV(20)` を `FREQ_DIV(6)` に変更し、UART を 115200 bps に保つため
+`core_uart_serial #(.CLKS_PER_BIT(304)) serial` として 35 MHz で配置配線した。
+
+Gowin V1.9.12.03 で配置 9 分 13 秒、配線 2 分 04 秒、出力を含めて 11 分 39 秒。
+配置配線後の Fmax は 28.102 MHz、Setup WNS は −7.013 ns、Hold 違反は 0 件だった。
+**35 MHz 版は Setup 違反があるため実機用には使わない。**
+ビルド後は `impl/pnr/tangconsole138k.tr` で使用するクロックのタイミングを確認する。
+
+### 最適化前の測定結果
+
 UART 版は 10.5 MHz で Setup・Hold 違反ともに 0 件、解析上の Fmax は 13.487 MHz。
 Logic 72,493、FF 22,395、CLS 46,517、BSRAM 16 個を使用した。
 
@@ -38,7 +51,7 @@ UART 接続前の LED 修正版の配置配線結果（Gowin V1.9.12.03、Run Ti
 
 ### 分岐予測器と配線時間
 
-現在は FPGA・通常シミュレーションともに Bimodal Predictor を 256 エントリ、BTB を 64 エントリにしている。
+現在は FPGA・通常シミュレーションともに Bimodal Predictor を 256 エントリ、BTB を 32 エントリにしている。
 分岐予測器を 4,096 から 256 エントリに縮小すると、予測器単体の LUT は 19,364 から 1,197 に減った。
 Verilator で同じ vertos イメージを起動したとき、シェル表示までのサイクル数は 6,436,496 から 6,445,331 に増えた（+0.14%）。
 
@@ -51,7 +64,7 @@ LED 修正前の回路で Place Option 3、Route Option 2 に固定して比較�
 | 256 | ON | 8 分 06 秒 | 13.440 MHz |
 | 256 | OFF | 3 分 55 秒 | 11.939 MHz |
 
-256 エントリでは両設定で配線が完了し、Fmax が高かった **ON** を現在の [build.tcl](build.tcl) で採用した。
+当時は 256 エントリで Fmax が高かった **ON** を採用した。w11 では高い周波数制約での配線混雑を避けるため **OFF** にした。
 予測表の BSRAM 化は [#60](https://github.com/Latte72R/beigecore/issues/60) で検討中。
 
 ## ビルド
@@ -65,7 +78,7 @@ bash tangconsole138k/prepare.sh
 ```
 
 Veryl またはアセンブリを変更したら両方のコマンドを再実行する。
-CLI では Run Timing Driven を ON にする。GUI でも Place & Route の Route で Run Timing Driven を ON にする。
+[build.tcl](build.tcl) では Run Timing Driven を OFF にしている。GUI でも Place & Route の Route で OFF にする。
 GUI でビルドする場合は `prepare.sh` の実行後に [tangconsole138k.gprj](tangconsole138k.gprj) を開き、
 トップを `console`、言語を SystemVerilog 2017 にして Place & Route を実行する。
 
