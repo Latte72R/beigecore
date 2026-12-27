@@ -46,8 +46,8 @@ module core (
     var mispredict_redirect    : logic;
 
     var pred_redirect_valid: logic;
-    var pred_fetch_request : logic;
     var ids_imm            : UIntX;
+    var ids_pc_offset      : UIntX;
     var ids_pred_target    : Addr ;
 
     let frontend_redirect: logic = recovery_redirect_valid || fencei_redirect || pred_redirect_valid;
@@ -55,9 +55,8 @@ module core (
 
     always_comb {
         i_membus.is_redirect = frontend_redirect;
-        // 予測fetch要求はEX段の訂正redirectから組合せ的に独立させる
-        // 両者が同時ならこの要求は捨てて次サイクルに訂正先を要求する
-        i_membus.pred_fetch_request = pred_fetch_request;
+        // 訂正時は予測先の要求を出さない。
+        i_membus.pred_fetch_request = pred_redirect_valid && !fencei_redirect;
         i_membus.redirect_fetch_pc  = ids_pred_target;
         i_membus.next_pc            = switch {
             recovery_redirect_valid: recovery_redirect_pc,
@@ -94,16 +93,16 @@ module core (
 
     always_comb {
         pred_redirect_valid = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
-        pred_fetch_request  = dispatch_fire && ids_pred_taken;
-        ids_pred_target     = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
+        ids_pred_target     = if ids_is_jalr ? btb_target : ids_pc + ids_pc_offset;
     }
 
     inst decoder: inst_decoder (
-        bits  : ids_inst_bits  ,
-        is_rvc: i_membus.is_rvc,
-        valid : ids_inst_valid ,
-        ctrl  : ids_ctrl       ,
-        imm   : ids_imm        ,
+        pc_offset: ids_pc_offset  ,
+        bits     : ids_inst_bits  ,
+        is_rvc   : i_membus.is_rvc,
+        valid    : ids_inst_valid ,
+        ctrl     : ids_ctrl       ,
+        imm      : ids_imm        ,
     );
 
     // 次にDispatchする命令のPC（割り込み時の再開PC）
@@ -465,32 +464,11 @@ module core (
         alu_early_wakeup_pdst  = alu_issue_data.pdst;
     }
 
-    let alu_ex_r1_fwd: UIntX = if alu_ex_byp1 ? alu_wb_saved : alu_ex_r1;
-    let alu_ex_r2_fwd: UIntX = if alu_ex_byp2 ? alu_wb_saved : alu_ex_r2;
-
-    var alu_op1: UIntX;
-    var alu_op2: UIntX;
-
-    always_comb {
-        case alu_ex_data.ctrl.itype {
-            InstType::R, InstType::B: {
-                alu_op1 = alu_ex_r1_fwd;
-                alu_op2 = alu_ex_r2_fwd;
-            }
-            InstType::I, InstType::S: {
-                alu_op1 = alu_ex_r1_fwd;
-                alu_op2 = alu_ex_data.imm;
-            }
-            InstType::U, InstType::J: {
-                alu_op1 = alu_ex_data.addr;
-                alu_op2 = alu_ex_data.imm;
-            }
-            default: {
-                alu_op1 = 0;
-                alu_op2 = 0;
-            }
-        }
-    }
+    // 発行時に PC・即値を選んでおき、実行段ではレジスタの転送だけを選ぶ。
+    let use_pc : logic = alu_issue_data.ctrl.itype == InstType::U || alu_issue_data.ctrl.itype == InstType::J;
+    let use_rs2: logic = alu_issue_data.ctrl.itype == InstType::R || alu_issue_data.ctrl.itype == InstType::B;
+    let alu_op1: UIntX = if alu_ex_byp1 ? alu_wb_saved : alu_ex_r1;
+    let alu_op2: UIntX = if alu_ex_byp2 ? alu_wb_saved : alu_ex_r2;
 
     let alu_is_fence_i: logic = alu_ex_data.bits[6:0] == OP_MISC_MEM && alu_ex_data.bits[14:12] == 3'b001;
     assign fencei_redirect = alu_complete && alu_is_fence_i;
@@ -508,19 +486,19 @@ module core (
 
     let alu_jalr_target: Addr = {alu_result[XLEN - 1:1], 1'b0};
 
-    // キャリー伝播ゼロの 3-input CSA 等値判定: ((alu_ex_r1_fwd + imm) & ~1) == pred_target
-    let jalr_expected    : Addr  = {alu_ex_data.pred_target[XLEN - 1:1], alu_ex_r1_fwd[0] ^ alu_ex_data.imm[0]};
+    // キャリー伝播ゼロの 3-input CSA 等値判定: ((alu_op1 + imm) & ~1) == pred_target
+    let jalr_expected    : Addr  = {alu_ex_data.pred_target[XLEN - 1:1], alu_op1[0] ^ alu_ex_data.imm[0]};
     let jalr_inv_exp     : Addr  = ~jalr_expected;
-    let jalr_csa_s       : Addr  = alu_ex_r1_fwd ^ alu_ex_data.imm ^ jalr_inv_exp;
-    let jalr_csa_k       : Addr  = (alu_ex_r1_fwd & alu_ex_data.imm) | (alu_ex_data.imm & jalr_inv_exp)
-        | (alu_ex_r1_fwd & jalr_inv_exp);
+    let jalr_csa_s       : Addr  = alu_op1 ^ alu_ex_data.imm ^ jalr_inv_exp;
+    let jalr_csa_k       : Addr  = (alu_op1 & alu_ex_data.imm) | (alu_ex_data.imm & jalr_inv_exp)
+        | (alu_op1 & jalr_inv_exp);
     let jalr_target_match: logic = !alu_ex_data.pred_target[0] && &(jalr_csa_s ^ {jalr_csa_k[XLEN - 2:0], 1'b0});
 
     var branch_taken: logic;
     inst alu_bru: brunit (
         funct3: alu_ex_data.ctrl.funct3,
-        op1   : alu_ex_r1_fwd          ,
-        op2   : alu_ex_r2_fwd          ,
+        op1   : alu_op1                ,
+        op2   : alu_op2                ,
         take  : branch_taken           ,
     );
 
@@ -565,10 +543,10 @@ module core (
                 alu_ex_valid = alu_issue_fire;
                 if alu_issue_fire {
                     alu_ex_data = alu_issue_data;
-                    alu_ex_r1   = alu_read1_data;
-                    alu_ex_r2   = alu_read2_data;
-                    alu_ex_byp1 = alu_write_valid && alu_issue_data.prs1 == alu_write_addr;
-                    alu_ex_byp2 = alu_write_valid && alu_issue_data.prs2 == alu_write_addr;
+                    alu_ex_r1   = if use_pc ? alu_issue_data.addr : alu_read1_data;
+                    alu_ex_r2   = if use_rs2 ? alu_read2_data : alu_issue_data.imm;
+                    alu_ex_byp1 = !use_pc && alu_write_valid && alu_issue_data.prs1 == alu_write_addr;
+                    alu_ex_byp2 = use_rs2 && alu_write_valid && alu_issue_data.prs2 == alu_write_addr;
                 }
             }
         }

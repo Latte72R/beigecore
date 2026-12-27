@@ -51,7 +51,7 @@ module inst_fetcher (
 
     inst inst_fifo: fifo #(
         DATA_TYPE: inst_fifo_type,
-        WIDTH    : 2             ,
+        WIDTH    : 1             ,
     ) (
         clk                     ,
         rst                     ,
@@ -185,87 +185,43 @@ module inst_fetcher (
     }
 
     /*--------- fetch logic ----------*/
-    var fetch_pc          : Addr ;
-    var fetch_requested   : logic;
-    var fetch_pc_requested: Addr ;
-
-    let redirect_addr  : Addr = {core_if.next_pc[XLEN - 1:3], 3'b0};
-    let prediction_addr: Addr = {core_if.redirect_fetch_pc[XLEN - 1:3], 3'b0};
-
-    // 61-bit +1 インクリメンタを 16-bit ブロック Carry-Skip 化し、Gowin の 25段 LUT リップルを回避
-    let p_hi                : logic<61> = prediction_addr[XLEN - 1:3];
-    let c16                 : logic     = &p_hi[15:0];
-    let c32                 : logic     = c16 && &p_hi[31:16];
-    let c48                 : logic     = c32 && &p_hi[47:32];
-    let inc0                : logic<16> = p_hi[15:0] + 16'd1;
-    let inc1                : logic<16> = p_hi[31:16] + 16'd1;
-    let inc2                : logic<16> = p_hi[47:32] + 16'd1;
-    let inc3                : logic<13> = p_hi[60:48] + 13'd1;
-    let prediction_next_addr: Addr      = {
-        if c48 ? inc3 : p_hi[60:48], if c32 ? inc2 : p_hi[47:32], if c16 ? inc1 : p_hi[31:16], inc0, 3'b0
-    };
+    // 受理済みなら次のラインへ進む。予測先の加算と +8 を別サイクルに分ける。
+    var fetch_pc       : Addr ;
+    var advance        : logic;
+    var fetch_requested: logic;
+    let redirect_addr  : Addr  = {core_if.next_pc[XLEN - 1:3], 3'b0};
+    let prediction_addr: Addr  = {core_if.redirect_fetch_pc[XLEN - 1:3], 3'b0};
+    let sequential_addr: Addr  = if advance ? fetch_pc + 8 : fetch_pc;
 
     always_comb {
-        mem_if.valid = 0;
-        mem_if.addr  = 0;
         mem_if.wen   = 0;
         mem_if.wdata = 0;
         mem_if.wmask = 0;
 
-        if core_if.pred_fetch_request {
-            // Decode段の予測redirectだけは同じサイクルにtargetを要求する
-            // 既存要求がある場合はその応答を受け取るサイクルに切り替える
-            mem_if.valid = !fetch_requested || mem_if.rvalid;
-            mem_if.addr  = prediction_addr;
-        } else {
-            mem_if.valid = fetch_fifo_wready;
-            if fetch_requested {
-                mem_if.valid = mem_if.valid && mem_if.rvalid;
-            }
-            mem_if.addr = fetch_pc;
-        }
+        mem_if.valid = (core_if.pred_fetch_request || fetch_fifo_wready) && (!fetch_requested || mem_if.rvalid);
+        mem_if.addr  = if core_if.pred_fetch_request ? prediction_addr : sequential_addr;
     }
 
-    // memory -> fetch_fifo
-    always_comb {
-        fetch_fifo_flush  = core_if.is_redirect;
-        fetch_fifo_wvalid = fetch_requested && mem_if.rvalid;
-        fetch_fifo_wdata  = fetch_fifo_type'{addr: fetch_pc_requested, bits: mem_if.rdata,};
-    }
+    assign fetch_fifo_flush  = core_if.is_redirect;
+    assign fetch_fifo_wvalid = fetch_requested && mem_if.rvalid;
+    assign fetch_fifo_wdata  = fetch_fifo_type'{addr: fetch_pc, bits: mem_if.rdata,};
 
+    let accepted: logic = mem_if.valid && mem_if.ready;
     always_ff {
         if_reset {
-            fetch_pc           = INITIAL_PC;
-            fetch_requested    = 0;
-            fetch_pc_requested = 0;
-        } else {
-            if core_if.is_redirect {
-                if core_if.pred_fetch_request && prediction_addr == redirect_addr && mem_if.valid && mem_if.ready {
-                    fetch_pc           = prediction_next_addr;
-                    fetch_requested    = 1;
-                    fetch_pc_requested = prediction_addr;
-                } else {
-                    fetch_pc           = redirect_addr;
-                    fetch_requested    = 0;
-                    fetch_pc_requested = 0;
-                }
-            } else {
-                if fetch_requested {
-                    if mem_if.rvalid {
-                        fetch_requested = mem_if.ready && mem_if.valid;
-                        if mem_if.ready && mem_if.valid {
-                            fetch_pc_requested =  fetch_pc;
-                            fetch_pc           += 8;
-                        }
-                    }
-                } else {
-                    if mem_if.ready && mem_if.valid {
-                        fetch_requested    =  1;
-                        fetch_pc_requested =  fetch_pc;
-                        fetch_pc           += 8;
-                    }
-                }
-            }
+            fetch_pc        = INITIAL_PC;
+            advance         = 0;
+            fetch_requested = 0;
+        } else if core_if.is_redirect {
+            fetch_pc        = redirect_addr;
+            advance         = core_if.pred_fetch_request && accepted;
+            fetch_requested = core_if.pred_fetch_request && accepted;
+        } else if accepted {
+            fetch_pc        = sequential_addr;
+            advance         = 1;
+            fetch_requested = 1;
+        } else if mem_if.rvalid {
+            fetch_requested = 0;
         }
     }
 

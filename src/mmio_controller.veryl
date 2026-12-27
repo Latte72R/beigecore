@@ -188,23 +188,11 @@ module mmio_controller (
     always_comb {
         reset_all_device_masters();
 
-        if req_saved.valid {
-            if is_requested {
-                if get_device_rvalid(last_device) {
-                    // 新しく要求を受け入れる
-                    if req_core.ready && req_core.valid {
-                        assign_device_master(core_req);
-                    }
-                }
-            } else {
-                // デバイスにreq_savedを割り当てる
-                assign_device_master(req_saved);
-            }
-        } else {
-            // 新しく要求を受け入れる
-            if req_core.ready && req_core.valid {
-                assign_device_master(core_req);
-            }
+        // 未受理の要求を優先し、応答と同時に次の要求を転送できるようにする。
+        if req_saved.valid && !is_requested {
+            assign_device_master(req_saved);
+        } else if req_core.ready {
+            assign_device_master(core_req);
         }
     }
 

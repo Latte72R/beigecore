@@ -152,52 +152,32 @@ module amounit (
         }
     }
 
-    // 新しく要求を受け入れる
-    function accept_request_comb () {
-        if slave.ready && slave.valid {
-            if slave.is_amo {
-                case slave.amoop {
-                    AMOOp::LR: assign_master(slave.addr, 0, 0, 0);
-                    AMOOp::SC: if is_addr_reserved && slave.addr == reserved_addr {
-                        assign_master(slave.addr, 1, slave.wdata, slave.wmask);
-                    }
-                    default  : if slave.is_Zaamo() {
-                        assign_master(slave.addr, 0, 0, 0);
-                    }
-                }
-            } else {
-                assign_master(slave.addr, slave.wen, slave.wdata, slave.wmask);
-            }
+    // SC の成否は valid だけに反映し、アドレスのデコードと並行して判定する。
+    let sc_success: logic = is_addr_reserved && slave.addr == reserved_addr;
+
+    function drive_request (
+        req: input SavedRequest,
+    ) {
+        if req.is_amo && req.amoop != AMOOp::SC {
+            assign_master(req.addr, 0, 0, 0);
+        } else {
+            assign_master(req.addr, req.is_amo || req.wen, req.wdata, req.wmask);
         }
     }
 
-    // masterに要求を割り当てる
     always_comb {
         reset_master();
         case state {
-            State::Init     : accept_request_comb();
-            State::WaitReady: if slave_saved.is_amo {
-                case slave_saved.amoop {
-                    AMOOp::LR: assign_master(slave_saved.addr, 0, 0, 0);
-
-                    // SCが WaitReady に入っている時点で予約チェックは成功済み
-                    AMOOp::SC: assign_master(slave_saved.addr, 1, slave_saved.wdata, slave_saved.wmask);
-
-                    default  : {}
-                }
-            } else {
-                assign_master(slave_saved.addr, slave_saved.wen, slave_saved.wdata, slave_saved.wmask);
+            State::Init, State::AMOStoreValid: {
+                drive_request(slave_req);
+                master.valid = slave.ready && slave.valid && (!slave.is_amo || slave.amoop != AMOOp::SC || sc_success);
             }
-            State::AMOLoadReady                      : assign_master(slave_saved.addr, 0, 0, 0);
-            State::AMOLoadValid, State::AMOStoreReady: {
-                let rdata: UIntX = if state == State::AMOLoadValid ? master.rdata : zaamo_fetched_data;
-                let wdata: UIntX = gen_amo_wdata(slave_saved, rdata);
-                if state == State::AMOStoreReady || master.rvalid {
-                    assign_master(slave_saved.addr, 1, wdata, slave_saved.wmask);
-                }
+            State::WaitReady    : drive_request(slave_saved);
+            State::AMOLoadReady : assign_master(slave_saved.addr, 0, 0, 0);
+            State::AMOStoreReady: {
+                assign_master(slave_saved.addr, 1, gen_amo_wdata(slave_saved, zaamo_fetched_data), slave_saved.wmask);
             }
-            State::AMOStoreValid: accept_request_comb();
-            default             : {}
+            default: {}
         }
     }
 
@@ -233,10 +213,9 @@ module amounit (
                                 }
                                 AMOOp::SC: {
                                     // reset reserved
-                                    let prev            : logic = is_addr_reserved;
                                     is_addr_reserved = 0;
                                     // check
-                                    if prev && slave.addr == reserved_addr {
+                                    if sc_success {
                                         state = if master.ready ? State::SCSuccess : State::WaitReady;
                                     } else {
                                         state = State::SCFail;
@@ -270,7 +249,7 @@ module amounit (
                 }
                 State::AMOLoadValid: if master.rvalid {
                     zaamo_fetched_data = master.rdata;
-                    state              = if master.ready ? State::AMOStoreValid : State::AMOStoreReady;
+                    state              = State::AMOStoreReady;
                 }
                 State::AMOStoreReady: if master.ready {
                     state = State::AMOStoreValid;
