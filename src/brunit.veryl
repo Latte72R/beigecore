@@ -7,7 +7,8 @@ module brunit (
     op2   : input  UIntX   ,
     take  : output logic   , // 分岐が成立するか否か
 ) {
-    let beq    : logic           = op1 == op2;
+    let beq: logic = op1 == op2;
+    // 符号なしは減算の借り、符号付きは異符号なら左辺の符号、同符号なら差の符号で判定する。
     let sub_ext: logic<XLEN + 1> = {1'b0, op1} - {1'b0, op2};
     let bltu   : logic           = sub_ext[XLEN];
     let blt    : logic           = if op1[XLEN - 1] != op2[XLEN - 1] ? op1[XLEN - 1] : sub_ext[XLEN - 1];

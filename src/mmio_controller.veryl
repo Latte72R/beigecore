@@ -59,35 +59,35 @@ module mmio_controller (
             }
             Device::ROM: {
                 rom_membus.valid = req.valid;
-                rom_membus.addr  = {54'b0, req.addr[9:0]};
+                rom_membus.addr  = req.addr - MMAP_ROM_BEGIN;
                 rom_membus.wen   = req.wen;
                 rom_membus.wdata = req.wdata;
                 rom_membus.wmask = req.wmask;
             }
             Device::SYSCON: {
                 syscon_membus.valid = req.valid;
-                syscon_membus.addr  = {52'b0, req.addr[11:0]};
+                syscon_membus.addr  = req.addr - MMAP_SYSCON_BEGIN;
                 syscon_membus.wen   = req.wen;
                 syscon_membus.wdata = req.wdata;
                 syscon_membus.wmask = req.wmask;
             }
             Device::ACLINT: {
                 aclint_membus.valid = req.valid;
-                aclint_membus.addr  = {48'b0, req.addr[15:0]};
+                aclint_membus.addr  = req.addr - MMAP_ACLINT_BEGIN;
                 aclint_membus.wen   = req.wen;
                 aclint_membus.wdata = req.wdata;
                 aclint_membus.wmask = req.wmask;
             }
             Device::UART: {
                 uart_membus.valid = req.valid;
-                uart_membus.addr  = {52'b0, req.addr[11:0]};
+                uart_membus.addr  = req.addr - MMAP_UART_BEGIN;
                 uart_membus.wen   = req.wen;
                 uart_membus.wdata = req.wdata;
                 uart_membus.wmask = req.wmask;
             }
             Device::RAM: {
                 ram_membus.valid = req.valid;
-                ram_membus.addr  = {33'b0, req.addr[30:0]};
+                ram_membus.addr  = req.addr - MMAP_RAM_BEGIN;
                 ram_membus.wen   = req.wen;
                 ram_membus.wdata = req.wdata;
                 ram_membus.wmask = req.wmask;
@@ -188,11 +188,23 @@ module mmio_controller (
     always_comb {
         reset_all_device_masters();
 
-        // 未受理の要求を優先し、応答と同時に次の要求を転送できるようにする。
-        if req_saved.valid && !is_requested {
-            assign_device_master(req_saved);
-        } else if req_core.ready {
-            assign_device_master(core_req);
+        if req_saved.valid {
+            if is_requested {
+                if get_device_rvalid(last_device) {
+                    // 新しく要求を受け入れる
+                    if req_core.ready && req_core.valid {
+                        assign_device_master(core_req);
+                    }
+                }
+            } else {
+                // デバイスにreq_savedを割り当てる
+                assign_device_master(req_saved);
+            }
+        } else {
+            // 新しく要求を受け入れる
+            if req_core.ready && req_core.valid {
+                assign_device_master(core_req);
+            }
         }
     }
 

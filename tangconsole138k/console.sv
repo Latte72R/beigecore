@@ -1,7 +1,7 @@
 module console #(parameter string ROM = "Z:/home/latte/beigecore/tangconsole138k/uart.hex")
     (output wire [7:0] led, input wire rx, output wire tx);
     wire clk;
-    OSC #(.FREQ_DIV(20)) osc_inst (.OSCOUT(clk));
+    OSC #(.FREQ_DIV(6)) osc_inst (.OSCOUT(clk));
 
     logic [7:0] reset_n = 0;
     always_ff @(posedge clk)
@@ -12,7 +12,7 @@ module console #(parameter string ROM = "Z:/home/latte/beigecore/tangconsole138k
 
     wire rx_valid, rx_ready, tx_valid, tx_ready;
     wire [7:0] rx_data, tx_data;
-    core_uart_serial serial (
+    core_uart_serial #(.CLKS_PER_BIT(304)) serial (
         .clk(clk), .rst(reset_n[7]), .rx(rx), .tx(tx),
         .rx_valid(rx_valid), .rx_ready(rx_ready), .rx_data(rx_data),
         .tx_valid(tx_valid), .tx_ready(tx_ready), .tx_data(tx_data)

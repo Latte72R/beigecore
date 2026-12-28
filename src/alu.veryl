@@ -37,6 +37,7 @@ module alu (
     let sr32_ext  : logic <33> = $signed(sr32_input) >>> op2[4:0];
     let sr32      : UInt32     = sr32_ext[31:0];
 
+    // 符号なしは減算の借り、符号付きは異符号なら左辺の符号、同符号なら差の符号で判定する。
     let sltu_b: logic = sub_ext[XLEN];
     let slt_b : logic = if op1[XLEN - 1] != op2[XLEN - 1] ? op1[XLEN - 1] : sub_ext[XLEN - 1];
     let slt   : UIntX = {1'b0 repeat XLEN - 1, slt_b};

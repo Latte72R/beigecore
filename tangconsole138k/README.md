@@ -9,42 +9,38 @@ BeigeCore が起動 ROM のプログラムを実行し、PMOD0 の LED を切り
   [出力の極性](console.sv)と[ピン割り当て](src/tangconsole138k.cst)を修正した。
   Verilator で一周分の点灯順を確認し、10.5 MHz 版を実機の SRAM に書き込んで LED の動作を確認した。
 - **UART** — [uart.S](uart.S) が UART16550 をポーリングし、英小文字を大文字に変換して返す（[#48](https://github.com/Latte72R/beigecore/issues/48)）。
+  35 MHz 版を SRAM に書き込み、全 256 値の照合に 3 回連続で成功した。
 - **vertos** — RAM 8 MiB の Verilator 環境でシェル起動から `poweroff` まで確認した。
   FPGA 版の内部 RAM は `0x80000000` から 8 KiB で、上位アドレスは折り返す。
   外部 DRAM は未接続のため、現行の vertos のメモリ配置をそのまま使えない。
 
 ### LED の動作
 
-PMOD0 に PMOD-LEDx8 を接続する。内蔵 OSC（公称 210 MHz を 20 分周して 10.5 MHz）で起動後 8 クロックはリセットを保持する。
+PMOD0 に PMOD-LEDx8 を接続する。内蔵 OSC（公称 210 MHz を 6 分周して 35 MHz）で起動後 8 クロックはリセットを保持する。
 その後、CPU が `0x1000` から起動 ROM を実行し、`mcycle` のビット 21〜19 で選んだ LED に対応する
 1 ビットだけを立てて CSR `0x800` に書き込む。PMOD-LEDx8 は Low で点灯するため、出力を反転する。
-期待する動作は L1 → L2 → … → L8 → L1 の順で約 0.05 秒ごとに 1 個だけが点灯し、約 0.4 秒で一周すること。
+期待する動作は L1 → L2 → … → L8 → L1 の順で約 0.015 秒ごとに 1 個だけが点灯し、約 0.12 秒で一周すること。
 
 ## FPGA 資源とタイミング
 
-### フェッチと ALU のオペランド選択を見直した結果
+### 35 MHz 版（現在の構成）
 
-w11（77bea90）と同じ
-Run Timing Driven **OFF**、Place Option 3、Route Option 2 で測定した。
-Gowin V1.9.12.03 で 2 条件を並行して各 1 回実行した。全体は prepare.sh 開始から
-gw_sh.exe 終了までの実時間。配置配線合計にはタイミング解析と出力も含む。
+Gowin V1.9.12.03、Run Timing Driven **ON**、Place Option 3、Route Option 2 で 1 回測定した。
+配置前の Fmax は 56.138 MHz、配置配線後は 35.005 MHz で、35 MHz の制約に対する Setup・Hold 違反はともに 0 件。
+Setup WNS は +0.004 ns しかない。RTL を変更したら `impl/pnr/tangconsole138k.tr` で違反数を確認する。
+prepare.sh の開始から gw_sh.exe の終了まで 33 分 59 秒（配置 13 分 09 秒、配線 15 分 09 秒）。ほかの配置配線と並行して実行した。
 
-| 制約 | 配置 | 配線 | 配置配線合計 | 全体 | 配置配線後 Fmax | Setup WNS | Setup / Hold 違反数 |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| 10.5 MHz（既定） | 11分27秒 | 6分21秒 | 18分10秒 | 22分01秒 | 29.729 MHz | +61.601 ns | 0 / 0 |
-| 35 MHz（評価用） | 11分57秒 | 5分26秒 | 17分50秒 | 21分47秒 | 30.770 MHz | −3.928 ns | 463 / 0 |
+| 資源 | 使用数 / 総数 | 使用率 |
+|---|---:|---:|
+| Logic（54,125 LUT + 3,720 ALU） | 57,845 / 138,240 | 42% |
+| FF | 17,334 / 139,095 | 13% |
+| CLS | 36,396 / 69,120 | 53% |
+| BSRAM | 16 / 340 | 5% |
 
-35 MHz での比較には別コピーで `console.sv` の OSC を `FREQ_DIV(6)`、
-UART を `CLKS_PER_BIT(304)` にした。両条件の最長経路は乗除算発行キューから除算器まで。
-35 MHz 版はタイミング未達のため実機用には使わない。
-ビルド後は `impl/pnr/tangconsole138k.tr` で使用するクロックのタイミングを確認する。
+物理レジスタを 64 エントリ・読み出し 8 ポートに戻した 4 案は、いずれも 1 時間以内に配線が終わらなかった。
+AMO の読み出しと書き込みを同じサイクルに戻した案は、配置配線後 31.800 MHz で 35 MHz に届かなかった。
 
-35 MHz 制約で w11 と比較すると、配置配線後の Fmax は 28.102 MHz から 30.770 MHz に上がり、
-配置配線合計は 11 分 39 秒から 17 分 50 秒に延びた。今回の配置前 Fmax は 67.299 MHz。
-CoreMark（1 iteration）はどちらも 526,259 サイクルだった。命令 FIFO を 1 エントリにした今回の構成では、
-同じ VertOS イメージで起動から `poweroff` までが 6,755,476 から 6,862,864 サイクルに増えた（+1.59%）。
-
-### 最適化前の測定結果
+### 10.5 MHz 版（最適化前）
 
 UART 版は 10.5 MHz で Setup・Hold 違反ともに 0 件、解析上の Fmax は 13.487 MHz。
 Logic 72,493、FF 22,395、CLS 46,517、BSRAM 16 個を使用した。
@@ -75,7 +71,7 @@ LED 修正前の回路で Place Option 3、Route Option 2 に固定して比較�
 | 256 | ON | 8 分 06 秒 | 13.440 MHz |
 | 256 | OFF | 3 分 55 秒 | 11.939 MHz |
 
-当時は 256 エントリで Fmax が高かった **ON** を採用した。w11 では高い周波数制約での配線混雑を避けるため **OFF** にした。
+256 エントリでは両設定で配線が完了し、Fmax が高かった **ON** を現在の [build.tcl](build.tcl) で採用した。
 予測表の BSRAM 化は [#60](https://github.com/Latte72R/beigecore/issues/60) で検討中。
 
 ## ビルド
@@ -89,7 +85,7 @@ bash tangconsole138k/prepare.sh
 ```
 
 Veryl またはアセンブリを変更したら両方のコマンドを再実行する。
-[build.tcl](build.tcl) では Run Timing Driven を OFF にしている。GUI でも Place & Route の Route で OFF にする。
+CLI では Run Timing Driven を ON にする。GUI でも Place & Route の Route で Run Timing Driven を ON にする。
 GUI でビルドする場合は `prepare.sh` の実行後に [tangconsole138k.gprj](tangconsole138k.gprj) を開き、
 トップを `console`、言語を SystemVerilog 2017 にして Place & Route を実行する。
 

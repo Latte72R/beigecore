@@ -2,9 +2,9 @@ import eei::*;
 import corectrl::*;
 
 module issue_queue #(
-    param ENTRY_COUNT: u32 = 4,
-    param INDEX_WIDTH: u32 = 2,
-    param HEAD_ONLY  : u32 = 0,
+    param ENTRY_COUNT     : u32   = 4   ,
+    param INDEX_WIDTH     : u32   = 2   ,
+    param ACCEPT_WHEN_FULL: logic = true,
 ) (
     clk  : input clock,
     rst  : input reset,
@@ -22,7 +22,7 @@ module issue_queue #(
     dispatch_rs1_ready: input  logic             ,
     dispatch_rs2_ready: input  logic             ,
 
-    // 実行完了時のPRF Writeback通知によるWakeUp (Select時の先行WakeUpは行わない)
+    // ALU キューの wakeup0 だけは結果を転送できるため、書き戻しを待たず発行時に通知する。
     wakeup0_valid: input logic  ,
     wakeup0_pdst : input PhysReg,
     wakeup1_valid: input logic  ,
@@ -62,10 +62,7 @@ module issue_queue #(
     var entries_next     : IssueQueueEntry [ENTRY_COUNT];
     var count            : Count                        ;
     var count_next       : Count                        ;
-    var w_entries        : IssueQueueEntry [ENTRY_COUNT];
-    var survive          : logic           [ENTRY_COUNT];
-    var pop_match        : logic           [ENTRY_COUNT];
-    var shift            : logic           [ENTRY_COUNT];
+    var remove           : logic           [ENTRY_COUNT];
     var compacted_entries: IssueQueueEntry [ENTRY_COUNT];
 
     var entry_ready: logic [ENTRY_COUNT];
@@ -76,10 +73,7 @@ module issue_queue #(
         }
     }
 
-    if HEAD_ONLY == 1 :select_head {
-        assign issue_valid = entry_ready[0];
-        assign issue_data  = entries[0].data;
-    } else if ENTRY_COUNT == 8 :select_eight {
+    if ENTRY_COUNT == 8 :select_eight {
         let ready_low: logic = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
 
         let ready_high: logic = entry_ready[4] || entry_ready[5] || entry_ready[6] || entry_ready[7];
@@ -93,92 +87,80 @@ module issue_queue #(
 
         assign issue_valid = ready_low || ready_high;
         assign issue_data  = if ready_low ? low_data : high_data;
-    } else if ENTRY_COUNT == 2 :select_two {
-        assign issue_valid = entry_ready[0] || entry_ready[1];
-        assign issue_data  = if entry_ready[0] ? entries[0].data : entries[1].data;
-    } else :select_four {
-        let low_data01 : RenamedInstruction = if entry_ready[0] ? entries[0].data : entries[1].data;
-        let high_data23: RenamedInstruction = if entry_ready[2] ? entries[2].data : entries[3].data;
-        assign issue_valid = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
-        assign issue_data  = if entry_ready[0] || entry_ready[1] ? low_data01 : high_data23;
+    } else {
+        always_comb {
+            let selected_index: Index = switch {
+                entry_ready[0]: 0,
+                entry_ready[1]: 1,
+                entry_ready[2]: 2,
+                default       : 3,
+            };
+
+            issue_valid = entry_ready[0] || entry_ready[1] || entry_ready[2] || entry_ready[3];
+            issue_data  = entries[selected_index].data;
+        }
     }
 
     always_comb {
-        dispatch_ready = count != ENTRY_COUNT as Count || pop_valid;
-        oldest_valid   = entries[0].valid;
+        dispatch_ready = count != ENTRY_COUNT as Count || (ACCEPT_WHEN_FULL && pop_valid);
+        oldest_valid   = count != 0;
         oldest_data    = entries[0].data;
     }
 
     // 次状態の更新順序:
     //   1. writeback tagによるwakeup
-    //   2. squash (末尾側の連続領域を削除) および pop_valid (高々1エントリ削除) による1-slotシフト詰め
+    //   2. issue済みentryの削除とcompact
     //   3. dispatchされたentryを末尾へ追加
     always_comb {
-        w_entries = entries;
+        count_next   = count;
+        entries_next = entries;
 
         for i in 0..ENTRY_COUNT {
             if (wakeup0_valid && entries[i].data.prs1 == wakeup0_pdst)
                 || (wakeup1_valid && entries[i].data.prs1 == wakeup1_pdst)
                 || (wakeup2_valid && entries[i].data.prs1 == wakeup2_pdst)
                 || (wakeup3_valid && entries[i].data.prs1 == wakeup3_pdst) {
-                w_entries[i].rs1_ready = 1;
+                entries_next[i].rs1_ready = 1;
             }
 
             if (wakeup0_valid && entries[i].data.prs2 == wakeup0_pdst)
                 || (wakeup1_valid && entries[i].data.prs2 == wakeup1_pdst)
                 || (wakeup2_valid && entries[i].data.prs2 == wakeup2_pdst)
                 || (wakeup3_valid && entries[i].data.prs2 == wakeup3_pdst) {
-                w_entries[i].rs2_ready = 1;
+                entries_next[i].rs2_ready = 1;
             }
         }
 
-        // entriesは古い順(ROB割当順)に並んでいるため、squashは常に末尾側のみを削除する
+        // Issueされたentryまたは分岐予測ミスで取り消す若いentryを削除する
         let squash_branch_age: logic<ROB_INDEX_WIDTH> = squash_idx - squash_head_idx;
         for i in 0..ENTRY_COUNT {
-            survive[i]   = w_entries[i].valid
-                && !(squash && (w_entries[i].data.rob_idx - squash_head_idx) >: squash_branch_age);
-            pop_match[i] = pop_valid && survive[i] && (w_entries[i].data.rob_idx == pop_rob_idx);
+            remove[i] = (pop_valid && entries[i].data.rob_idx == pop_rob_idx)
+                || (squash && entries_next[i].valid && (entries_next[i].data.rob_idx - squash_head_idx)
+                    >: squash_branch_age);
         }
 
-        // pop_matchは高々1ビットなので、prefix-ORで1-slotシフトするだけで完全等価
-        shift[0] = pop_match[0];
-        for i in 1..ENTRY_COUNT {
-            shift[i] = shift[i - 1] || pop_match[i];
-        }
-
-        for i in 0..(ENTRY_COUNT - 1) {
-            compacted_entries[i] = if shift[i] ?
-                (if survive[i + 1] ? w_entries[i + 1] : '0)
-            :
-                (if survive[i] ? w_entries[i] : '0)
-            ;
-        }
-        compacted_entries[ENTRY_COUNT - 1] = if shift[ENTRY_COUNT - 1] ?
-            '0
-        :
-            (if survive[ENTRY_COUNT - 1] ? w_entries[ENTRY_COUNT - 1] : '0)
-        ;
-
-        var survive_count: Count;
-        survive_count = 0;
+        // issueまたはsquashされていないentryだけを前へ詰める
         for i in 0..ENTRY_COUNT {
-            if survive[i] && !pop_match[i] {
-                survive_count += 1;
+            compacted_entries[i] = 0;
+        }
+        count_next = 0;
+        for i in 0..ENTRY_COUNT {
+            if entries_next[i].valid && !remove[i] {
+                compacted_entries[count_next[INDEX_WIDTH - 1:0]] =  entries_next[i];
+                count_next                                       += 1;
             }
         }
-
         entries_next = compacted_entries;
-        count_next   = survive_count;
 
         // 新しい末尾indexに書き込み
-        let write_index: Index = survive_count[INDEX_WIDTH - 1:0];
+        let write_index: Index = count_next[INDEX_WIDTH - 1:0];
         if dispatch_valid && dispatch_ready {
             entries_next[write_index] =  IssueQueueEntry'{
-                valid                    : 1                                       ,
-                ready                    : dispatch_rs1_ready && dispatch_rs2_ready,
-                data                     : dispatch_data                           ,
-                rs1_ready                : dispatch_rs1_ready                      ,
-                rs2_ready                : dispatch_rs2_ready                      ,
+                valid                    : 1                 ,
+                ready                    : 0                 ,
+                data                     : dispatch_data     ,
+                rs1_ready                : dispatch_rs1_ready,
+                rs2_ready                : dispatch_rs2_ready,
             };
             count_next                += 1;
         }
