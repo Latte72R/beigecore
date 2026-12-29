@@ -264,6 +264,7 @@ module amounit (
                 State::AMOLoadReady: if master.ready {
                     state = State::AMOLoadValid;
                 }
+                // メモリの読み出しと、AMOの演算・書き込みを別サイクルに分ける
                 State::AMOLoadValid: if master.rvalid {
                     zaamo_fetched_data = master.rdata;
                     state              = State::AMOStoreReady;

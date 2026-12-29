@@ -11,8 +11,8 @@ module regression_monitor;
         if (core_top.i_ram_membus.valid && !core_top.d_ram_membus.ready) $display("PORT_WAIT");
         if (core_top.c.rename_dst_fire) $display("RENAME %h", core_top.c.ids_pc);
         if (core_top.c.retry_load) $display("RETRY");
-        if (core_top.c.load_pending && !core_top.c.load_at_head_saved)
-            $display("EARLY %h", core_top.c.memu.req_addr);
+        if (core_top.c.load_issue_fire && !core_top.c.load_at_head)
+            $display("EARLY %h", core_top.c.load_addr);
         if (!core_top.c.memu_complete && core_top.c.memu_response_done)
             $display("KILL_LOAD");
         if (!core_top.c.mdu_complete && core_top.c.mdu_response_done)

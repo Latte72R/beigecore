@@ -2,9 +2,8 @@ import eei::*;
 import corectrl::*;
 
 module issue_queue #(
-    param ENTRY_COUNT  : u32   = 4   ,
-    param INDEX_WIDTH  : u32   = 2   ,
-    param ALLOW_REPLACE: logic = true,
+    param ENTRY_COUNT: u32 = 4,
+    param INDEX_WIDTH: u32 = 2,
 ) (
     clk  : input clock,
     rst  : input reset,
@@ -22,7 +21,8 @@ module issue_queue #(
     dispatch_rs1_ready: input  logic             ,
     dispatch_rs2_ready: input  logic             ,
 
-    // ALU キューの wakeup0 だけは結果を転送できるため、書き戻しを待たず発行時に通知する。
+    // 実行完了時のPRF Writeback通知によるWakeUp
+    // ALUのIQのwakeup0だけは、ALU命令の発行時に先行して通知する
     wakeup0_valid: input logic  ,
     wakeup0_pdst : input PhysReg,
     wakeup1_valid: input logic  ,
@@ -102,7 +102,7 @@ module issue_queue #(
     }
 
     always_comb {
-        dispatch_ready = count != ENTRY_COUNT as Count || (ALLOW_REPLACE && pop_valid);
+        dispatch_ready = count != ENTRY_COUNT as Count || pop_valid;
         oldest_valid   = count != 0;
         oldest_data    = entries[0].data;
     }
@@ -165,6 +165,7 @@ module issue_queue #(
             count_next                += 1;
         }
 
+        // 発行の判定を短くするため、オペランドが揃ったかどうかを前サイクルで求めておく
         for i in 0..ENTRY_COUNT {
             entries_next[i].ready = entries_next[i].valid && entries_next[i].rs1_ready && entries_next[i].rs2_ready;
         }

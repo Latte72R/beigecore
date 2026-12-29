@@ -1,6 +1,6 @@
 module tb_uart;
     // 10 time units per CPU clock. Model the PC independently of the RTL divider.
-    localparam int BIT_TIME = (10 * 35000000 + 57600) / 115200;
+    localparam int BIT_TIME = (10 * 26250000 + 57600) / 115200;
     bit rx = 1;
     wire tx;
     console #(.ROM("uart.hex")) dut (.led(), .rx(rx), .tx(tx));
@@ -10,7 +10,7 @@ module tb_uart;
     bit [7:0] tx_data;
     wire rx_valid, tx_ready, serial_tx;
     wire [7:0] rx_data;
-    core_uart_serial #(.CLKS_PER_BIT(304)) serial (
+    core_uart_serial #(.CLKS_PER_BIT(228)) serial (
         .clk(dut.clk), .rst, .rx, .rx_valid, .rx_ready, .rx_data,
         .tx(serial_tx), .tx_valid, .tx_ready, .tx_data
     );
@@ -89,7 +89,7 @@ module tb_uart;
             if (!tx_ready || !serial_tx) $fatal(1, "TX not idle");
             tx_valid = 1;
             tx_data = i[7:0];
-            for (int b = 0; b < 10; b++) repeat (304) begin
+            for (int b = 0; b < 10; b++) repeat (228) begin
                 @(negedge dut.clk);
                 tx_valid = 0;
                 if (tx_ready || serial_tx !== (b == 0 ? 1'b0 : b == 9 ? 1'b1 : tx_data[b-1]))
