@@ -34,13 +34,15 @@ module unit;
         bus.rvalid = 1;
         bus.rdata = 7;
         bus.ready = write_wait == 0;
+        #1; assert (!bus.valid && !req.rvalid);
+        tick();
+        bus.rvalid = 0;
+        bus.rdata = 0;
         for (int i = 0; i <= write_wait; i++) begin
             bus.ready = i == write_wait;
             #1; assert (bus.valid && bus.wen && bus.addr == req.addr &&
                         bus.wdata == 10 && bus.wmask == '1 && !req.rvalid);
             tick();
-            bus.rvalid = 0;
-            bus.rdata = 0;
         end
         #1; assert (!bus.valid && !req.rvalid);
         tick();

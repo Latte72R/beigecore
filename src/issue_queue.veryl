@@ -48,6 +48,7 @@ module issue_queue #(
     // 任意entryをissueした後は後続entryを前へ詰める
     struct IssueQueueEntry {
         valid    : logic             ,
+        ready    : logic             ,
         data     : RenamedInstruction,
         rs1_ready: logic             ,
         rs2_ready: logic             ,
@@ -67,7 +68,7 @@ module issue_queue #(
 
     always_comb {
         for i in 0..ENTRY_COUNT {
-            entry_ready[i] = entries[i].valid && entries[i].rs1_ready && entries[i].rs2_ready;
+            entry_ready[i] = entries[i].ready;
         }
     }
 
@@ -155,11 +156,17 @@ module issue_queue #(
         if dispatch_valid && dispatch_ready {
             entries_next[write_index] =  IssueQueueEntry'{
                 valid                    : 1                 ,
+                ready                    : 0                 ,
                 data                     : dispatch_data     ,
                 rs1_ready                : dispatch_rs1_ready,
                 rs2_ready                : dispatch_rs2_ready,
             };
             count_next                += 1;
+        }
+
+        // 発行の判定を短くするため、オペランドが揃ったかどうかを前サイクルで求めておく
+        for i in 0..ENTRY_COUNT {
+            entries_next[i].ready = entries_next[i].valid && entries_next[i].rs1_ready && entries_next[i].rs2_ready;
         }
     }
 
@@ -175,6 +182,7 @@ module issue_queue #(
             count = 0;
             for i in 0..ENTRY_COUNT {
                 entries[i].valid = 0;
+                entries[i].ready = 0;
             }
         } else {
             entries = entries_next;

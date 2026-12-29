@@ -14,7 +14,7 @@ module branch_target_buffer (
     update_pc    : input Addr ,
     update_target: input Addr ,
 ) {
-    const INDEX_WIDTH: u32 = 6;
+    const INDEX_WIDTH: u32 = 5;
     const ENTRY_COUNT: u32 = 2 ** INDEX_WIDTH;
 
     let predict_index: logic<INDEX_WIDTH> = predict_pc[INDEX_WIDTH:1];

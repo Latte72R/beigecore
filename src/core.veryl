@@ -32,6 +32,7 @@ module core (
     var mispredict_squash         : logic   ;
     var mispredict_squash_idx     : RobIndex;
     var mispredict_squash_head_idx: RobIndex;
+    var mispredict_squash_target  : Addr    ;
 
     let rob_rollback_restores_rd: logic = rob_rollback_busy && rob_rollback_data.ctrl.rwb_en
         && (rob_rollback_data.ldst != 0);
@@ -815,8 +816,9 @@ module core (
         mispredict_redirect = alu_complete && branch_mispredict;
         csr_redirect        = csru_raise_trap;
 
-        recovery_redirect_valid = mispredict_redirect || csr_redirect;
-        recovery_redirect_pc    = if csr_redirect ? csru_trap_vector : branch_actual_next_pc;
+        // 分岐判定からフェッチまでが1サイクルに収まらないので、訂正先は保存して次サイクルに使う
+        recovery_redirect_valid = mispredict_squash || csr_redirect;
+        recovery_redirect_pc    = if csr_redirect ? csru_trap_vector : mispredict_squash_target;
     }
 
     always_ff {
@@ -826,6 +828,7 @@ module core (
             mispredict_squash          = 0;
             mispredict_squash_idx      = 0;
             mispredict_squash_head_idx = 0;
+            mispredict_squash_target   = 0;
         } else {
             #[ifndef(SYNTHESIS)]
             block {
@@ -852,6 +855,7 @@ module core (
                 rob_rollback_stop_idx      = alu_issue_data.rob_idx + 1;
                 mispredict_squash_idx      = alu_issue_data.rob_idx;
                 mispredict_squash_head_idx = rob_head_idx;
+                mispredict_squash_target   = branch_actual_next_pc;
             }
         }
     }
@@ -991,13 +995,13 @@ module core (
                         csr_issue_data.bits,
                         recovery_redirect_pc,
                     );
-                } else if recovery_redirect_valid {
+                } else if mispredict_redirect {
                     $display(
                         "K\t%0d\tR\tCTRL\t%h\t%h\t%h\t%0d\t%0d",
                         trace_cycle,
                         alu_issue_data.addr,
                         alu_issue_data.bits,
-                        recovery_redirect_pc,
+                        branch_actual_next_pc,
                         alu_issue_data.rob_idx,
                         rob_head_idx,
                     );

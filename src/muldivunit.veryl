@@ -331,7 +331,8 @@ module divunit #(
     quotient : output logic<WIDTH>,
     remainder: output logic<WIDTH>,
 ) {
-    const STEP: u32 = 2;
+    // 1サイクルで求める商のbit数。比較と減算を直列に並べるため、増やすとクリティカルパスになる
+    const STEP: u32 = 1;
 
     enum State {
         Idle,

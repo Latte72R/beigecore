@@ -187,13 +187,10 @@ module amounit (
             } else {
                 assign_master(slave_saved.addr, slave_saved.wen, slave_saved.wdata, slave_saved.wmask);
             }
-            State::AMOLoadReady                      : assign_master(slave_saved.addr, 0, 0, 0);
-            State::AMOLoadValid, State::AMOStoreReady: {
-                let rdata: UIntX = if state == State::AMOLoadValid ? master.rdata : zaamo_fetched_data;
-                let wdata: UIntX = gen_amo_wdata(slave_saved, rdata);
-                if state == State::AMOStoreReady || master.rvalid {
-                    assign_master(slave_saved.addr, 1, wdata, slave_saved.wmask);
-                }
+            State::AMOLoadReady : assign_master(slave_saved.addr, 0, 0, 0);
+            State::AMOStoreReady: {
+                let wdata: UIntX = gen_amo_wdata(slave_saved, zaamo_fetched_data);
+                assign_master(slave_saved.addr, 1, wdata, slave_saved.wmask);
             }
             State::AMOStoreValid: accept_request_comb();
             default             : {}
@@ -267,9 +264,10 @@ module amounit (
                 State::AMOLoadReady: if master.ready {
                     state = State::AMOLoadValid;
                 }
+                // メモリの読み出しと、AMOの演算・書き込みを別サイクルに分ける
                 State::AMOLoadValid: if master.rvalid {
                     zaamo_fetched_data = master.rdata;
-                    state              = if master.ready ? State::AMOStoreValid : State::AMOStoreReady;
+                    state              = State::AMOStoreReady;
                 }
                 State::AMOStoreReady: if master.ready {
                     state = State::AMOStoreValid;
