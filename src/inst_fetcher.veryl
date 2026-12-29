@@ -49,10 +49,9 @@ module inst_fetcher (
     var inst_fifo_rready: logic         ;
     var inst_fifo_rvalid: logic         ;
 
-    // 1 エントリでも後段が受け取るサイクルに次の命令を格納できる。
     inst inst_fifo: fifo #(
         DATA_TYPE: inst_fifo_type,
-        WIDTH    : 1             ,
+        WIDTH    : 2             ,
     ) (
         clk                     ,
         rst                     ,
