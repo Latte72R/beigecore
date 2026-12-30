@@ -156,6 +156,109 @@ module unit;
         assert (fetch.rvalid && fetch.raddr == 'h2006 && fetch.is_rvc);
     endtask
 
+    // 遅延メモリ (レイテンシ5サイクル) に対する redirect の再現テスト
+    // mode 0: 応答待ち中に is_redirect (ケース1)
+    // mode 1: pred_fetch_request と EX訂正が同サイクル衝突 (ケース2)
+    // mode 2: 通常フェッチ受理と同サイクルに EX訂正 (ケース3)
+    task automatic redirect_delayed(input int mode);
+        localparam int LAT = 5;
+        bit      pipe_v [0:LAT-1];
+        Addr     pipe_a [0:LAT-1];
+        Addr     target_pc;
+        logic [31:0] expected_inst;
+        bit      got_inst;
+
+        imem.ready = 0;
+        imem.rvalid = 0;
+        imem.rdata = 0;
+        fetch.is_redirect = 0;
+        fetch.pred_fetch_request = 0;
+        fetch.next_pc = 0;
+        fetch.redirect_fetch_pc = 0;
+        fetch.rready = 1;
+        for (int i = 0; i < LAT; i++) begin
+            pipe_v[i] = 0;
+            pipe_a[i] = 0;
+        end
+        reset();
+
+        // 各モードの初期状態と redirect を与える
+        imem.ready = 1;
+        if (mode == 0) begin
+            target_pc = 'h2000;
+            // サイクル0: 初期PC (0x1000) が受理される
+            #1; assert (imem.valid && imem.addr == INITIAL_PC);
+            pipe_v[LAT-1] = 1; pipe_a[LAT-1] = imem.addr;
+            tick();
+            // サイクル1: 応答待ち
+            for (int i = 0; i < LAT-1; i++) begin pipe_v[i] = pipe_v[i+1]; pipe_a[i] = pipe_a[i+1]; end
+            pipe_v[LAT-1] = 0;
+            tick();
+            // サイクル2: 応答待ち中に EX訂正 redirect (0x2000)
+            fetch.is_redirect = 1;
+            fetch.next_pc = target_pc;
+            for (int i = 0; i < LAT-1; i++) begin pipe_v[i] = pipe_v[i+1]; pipe_a[i] = pipe_a[i+1]; end
+            pipe_v[LAT-1] = imem.valid && imem.ready;
+            pipe_a[LAT-1] = imem.addr;
+            tick();
+            fetch.is_redirect = 0;
+        end else if (mode == 1) begin
+            target_pc = 'h4000;
+            // サイクル0: pred_fetch_request (0x3000) と EX訂正 (0x4000) が同時衝突
+            fetch.is_redirect = 1;
+            fetch.pred_fetch_request = 1;
+            fetch.redirect_fetch_pc = 'h3000;
+            fetch.next_pc = target_pc;
+            #1; assert (imem.valid && imem.ready && imem.addr == 'h3000);
+            pipe_v[LAT-1] = 1; pipe_a[LAT-1] = imem.addr;
+            tick();
+            fetch.is_redirect = 0;
+            fetch.pred_fetch_request = 0;
+        end else begin
+            target_pc = 'h5000;
+            // サイクル0: 通常フェッチ (0x1000) 受理と同サイクルに EX訂正 (0x5000)
+            fetch.is_redirect = 1;
+            fetch.next_pc = target_pc;
+            #1; assert (imem.valid && imem.ready && imem.addr == INITIAL_PC);
+            pipe_v[LAT-1] = 1; pipe_a[LAT-1] = imem.addr;
+            tick();
+            fetch.is_redirect = 0;
+        end
+
+        // 期待する命令: 下位32bit = addi x1, x0, (target_pc[15:12]) -> 0x00X00093
+        expected_inst = 32'h0000_0093 | ({16'b0, target_pc[15:12], 12'b0} << 8);
+        got_inst = 0;
+
+        for (int cyc = 0; cyc < 25; cyc++) begin
+            // パイプライン先頭から応答を返す
+            imem.rvalid = pipe_v[0];
+            imem.rdata  = pipe_v[0] ? {32'h0000_0013, (32'h0000_0093 | ({16'b0, pipe_a[0][15:12], 12'b0} << 8))} : 64'd0;
+            #1;
+
+            if (fetch.rvalid) begin
+                assert (fetch.raddr == target_pc && fetch.rdata == expected_inst)
+                    else $fatal(1, "FAIL mode %0d: got raddr=%h rdata=%h (expected raddr=%h rdata=%h)",
+                                mode, fetch.raddr, fetch.rdata, target_pc, expected_inst);
+                got_inst = 1;
+                break;
+            end
+
+            // 新しい要求が受理されたか確認
+            begin
+                bit  next_v = imem.valid && imem.ready;
+                Addr next_a = imem.addr;
+                for (int i = 0; i < LAT-1; i++) begin
+                    pipe_v[i] = pipe_v[i+1];
+                    pipe_a[i] = pipe_a[i+1];
+                end
+                pipe_v[LAT-1] = next_v;
+                pipe_a[LAT-1] = next_a;
+            end
+            tick();
+        end
+        assert (got_inst) else $fatal(1, "FAIL mode %0d: timed out waiting for target inst", mode);
+    endtask
+
     logic update, taken, prediction, learned;
     Addr pc;
     core_bimodal_predictor predictor(clk, rst, pc, prediction, learned, update, 64'd0, taken);
@@ -244,6 +347,8 @@ module unit;
         queues(); $display("PASS 13 24 25 issue queue");
         redirect(1, 0); redirect(0, 0); redirect(0, 1);
         $display("PASS 32 33 fetch redirect");
+        redirect_delayed(0); redirect_delayed(1); redirect_delayed(2);
+        $display("PASS fetch delayed redirect (modes 0,1,2)");
         bimodal(); $display("PASS 36 bimodal");
         multiply(0, 2); multiply(1, 3); multiply('hffff, 3);
         multiply('h10000, 4); multiply(64'h8000000000000000, 6); multiply('1, 6);
