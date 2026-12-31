@@ -7,18 +7,26 @@ module top #(
     param ROM_FILEPATH       : string = "ROM_FILE_PATH",
 ) (
     #[ifdef(TEST_MODE)]
-    test_success : output bit     ,
-    MMAP_DBG_ADDR: input  Addr    ,
-    clk          : input  clock   ,
-    rst          : input  reset   ,
-    led          : output UIntX   ,
-    uart_rx_valid: input  logic   ,
-    uart_rx_ready: output logic   ,
-    uart_rx_data : input  logic<8>,
-    uart_tx_valid: output logic   ,
-    uart_tx_ready: input  logic   ,
-    uart_tx_data : output logic<8>,
-    poweroff     : output logic   ,
+    test_success: output bit,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_min: input logic<8>,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_max: input logic<8>,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_stall: input logic,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_seed: input  logic<16>,
+    MMAP_DBG_ADDR : input  Addr     ,
+    clk           : input  clock    ,
+    rst           : input  reset    ,
+    led           : output UIntX    ,
+    uart_rx_valid : input  logic    ,
+    uart_rx_ready : output logic    ,
+    uart_rx_data  : input  logic<8> ,
+    uart_tx_valid : output logic    ,
+    uart_tx_ready : input  logic    ,
+    uart_tx_data  : output logic<8> ,
+    poweroff      : output logic    ,
 ) {
     // アドレスをデータ単位でのアドレスに変換する
     function addr_to_memaddr::<DATA_WIDTH: u32, ADDR_WIDTH: u32> (
@@ -30,8 +38,10 @@ module top #(
     inst mmio_membus    : Membus;
     inst mmio_ram_membus: Membus;
     inst mmio_rom_membus: Membus;
-    inst i_ram_membus   : membus_if::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>;
-    inst d_ram_membus   : membus_if::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>;
+    inst i_ram_membus   : Membus;
+    inst d_ram_membus   : Membus;
+    inst ram_membus     : Membus;
+    inst ram_mem_membus : membus_if::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>;
     inst i_rom_membus   : membus_if::<ROM_DATA_WIDTH, ROM_ADDR_WIDTH>;
     inst d_rom_membus   : membus_if::<ROM_DATA_WIDTH, ROM_ADDR_WIDTH>;
     inst dbg_membus     : Membus;
@@ -46,6 +56,42 @@ module top #(
 
     inst uart_membus : Membus;
     inst uart_backend: uart_if;
+
+    #[ifdef(RAM_DELAY)]
+    {
+        // RAMへのアクセスに遅延を挿入する場合
+        inst ram_req_membus: Membus;
+
+        inst arbiter: membus_arbiter (
+            clk                       ,
+            rst                       ,
+            i_membus  : i_ram_membus  ,
+            d_membus  : d_ram_membus  ,
+            out_membus: ram_req_membus,
+        );
+
+        inst ram_delay: membus_delay (
+            clk                       ,
+            rst                       ,
+            delay_min: ram_delay_min  ,
+            delay_max: ram_delay_max  ,
+            stall_en : ram_delay_stall,
+            seed     : ram_delay_seed ,
+            slave    : ram_req_membus ,
+            master   : ram_membus     ,
+        );
+    }
+
+    #[ifndef(RAM_DELAY)]
+    {
+        inst arbiter: membus_arbiter (
+            clk                     ,
+            rst                     ,
+            i_membus  : i_ram_membus,
+            d_membus  : d_ram_membus,
+            out_membus: ram_membus  ,
+        );
+    }
 
     always_comb {
         uart_backend.rx_valid = uart_rx_valid;
@@ -77,7 +123,7 @@ module top #(
 
     always_comb {
         i_ram_membus.valid = i_membus.valid && i_select_ram;
-        i_ram_membus.addr  = addr_to_memaddr::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>(i_membus.addr - MMAP_RAM_BEGIN);
+        i_ram_membus.addr  = i_membus.addr - MMAP_RAM_BEGIN;
         i_ram_membus.wen   = 0;
         i_ram_membus.wdata = 0;
         i_ram_membus.wmask = 0;
@@ -112,12 +158,24 @@ module top #(
         // mmio <> RAM
         d_ram_membus.valid     = mmio_ram_membus.valid;
         mmio_ram_membus.ready  = d_ram_membus.ready;
-        d_ram_membus.addr      = addr_to_memaddr::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>(mmio_ram_membus.addr);
+        d_ram_membus.addr      = mmio_ram_membus.addr;
         d_ram_membus.wen       = mmio_ram_membus.wen;
         d_ram_membus.wdata     = mmio_ram_membus.wdata;
         d_ram_membus.wmask     = mmio_ram_membus.wmask;
         mmio_ram_membus.rvalid = d_ram_membus.rvalid;
         mmio_ram_membus.rdata  = d_ram_membus.rdata;
+    }
+
+    always_comb {
+        // arbiter <> RAM
+        ram_mem_membus.valid = ram_membus.valid;
+        ram_membus.ready     = ram_mem_membus.ready;
+        ram_mem_membus.addr  = addr_to_memaddr::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH>(ram_membus.addr);
+        ram_mem_membus.wen   = ram_membus.wen;
+        ram_mem_membus.wdata = ram_membus.wdata;
+        ram_mem_membus.wmask = ram_membus.wmask;
+        ram_membus.rvalid    = ram_mem_membus.rvalid;
+        ram_membus.rdata     = ram_mem_membus.rdata;
     }
 
     always_comb {
@@ -139,14 +197,13 @@ module top #(
         mem_if : i_membus     ,
     );
 
-    inst ram: dual_port_memory::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH> #(
+    inst ram: memory::<RAM_DATA_WIDTH, RAM_ADDR_WIDTH> #(
         FILEPATH_IS_ENV: RAM_FILEPATH_IS_ENV,
         FILEPATH       : RAM_FILEPATH       ,
     ) (
         clk                   ,
         rst                   ,
-        i_membus: i_ram_membus,
-        d_membus: d_ram_membus,
+        membus: ram_mem_membus,
     );
 
     inst rom: dual_port_memory::<ROM_DATA_WIDTH, ROM_ADDR_WIDTH> #(

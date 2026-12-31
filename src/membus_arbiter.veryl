@@ -1,0 +1,146 @@
+import eei::*;
+
+module membus_arbiter (
+    clk       : input   clock         ,
+    rst       : input   reset         ,
+    i_membus  : modport Membus::slave ,
+    d_membus  : modport Membus::slave ,
+    out_membus: modport Membus::master,
+) {
+    var i_pending: logic;
+    var d_pending: logic;
+
+    struct Request {
+        addr : Addr                        ,
+        wen  : logic                       ,
+        wdata: logic<MEMBUS_DATA_WIDTH>    ,
+        wmask: logic<MEMBUS_DATA_WIDTH / 8>,
+    }
+
+    var i_req: Request;
+    var d_req: Request;
+
+    enum Owner {
+        I,
+        D,
+    }
+
+    enum State {
+        Idle,
+        WaitValid,
+    }
+
+    var state: State;
+    var owner: Owner;
+
+    always_ff {
+        if_reset {
+            i_pending = 0;
+            d_pending = 0;
+            i_req     = 0;
+            d_req     = 0;
+            state     = State::Idle;
+            owner     = Owner::I;
+        } else {
+            if i_membus.valid && i_membus.ready {
+                i_pending = 1;
+                i_req     = Request'{
+                    addr     : i_membus.addr ,
+                    wen      : i_membus.wen  ,
+                    wdata    : i_membus.wdata,
+                    wmask    : i_membus.wmask,
+                };
+            } else if i_membus.rvalid {
+                i_pending = 0;
+                i_req     = 0;
+            } else {
+                i_pending = i_pending;
+                i_req     = i_req;
+            }
+            if d_membus.valid && d_membus.ready {
+                d_pending = 1;
+                d_req     = Request'{
+                    addr     : d_membus.addr ,
+                    wen      : d_membus.wen  ,
+                    wdata    : d_membus.wdata,
+                    wmask    : d_membus.wmask,
+                };
+            } else if d_membus.rvalid {
+                d_pending = 0;
+                d_req     = 0;
+            } else {
+                d_pending = d_pending;
+                d_req     = d_req;
+            }
+            case state {
+                State::Idle: {
+                    if out_membus.ready {
+                        if d_pending == 1 {
+                            state = State::WaitValid;
+                            owner = Owner::D;
+                        } else if i_pending == 1 {
+                            state = State::WaitValid;
+                            owner = Owner::I;
+                        } else {
+                            state = State::Idle;
+                            owner = owner;
+                        }
+                    } else {
+                        state = State::Idle;
+                        owner = owner;
+                    }
+                }
+                State::WaitValid: {
+                    owner = owner;
+                    if out_membus.rvalid {
+                        state = State::Idle;
+                    } else {
+                        state = state;
+                    }
+                }
+            }
+        }
+    }
+
+    always_comb {
+        i_membus.ready  = !i_pending;
+        i_membus.rvalid = 0;
+        i_membus.rdata  = 0;
+
+        d_membus.ready  = !d_pending;
+        d_membus.rvalid = 0;
+        d_membus.rdata  = 0;
+
+        if d_pending == 1 {
+            out_membus.valid = state == State::Idle;
+            out_membus.addr  = d_req.addr;
+            out_membus.wen   = d_req.wen;
+            out_membus.wdata = d_req.wdata;
+            out_membus.wmask = d_req.wmask;
+        } else if i_pending == 1 {
+            out_membus.valid = state == State::Idle;
+            out_membus.addr  = i_req.addr;
+            out_membus.wen   = i_req.wen;
+            out_membus.wdata = i_req.wdata;
+            out_membus.wmask = i_req.wmask;
+        } else {
+            out_membus.valid = 0;
+            out_membus.addr  = 0;
+            out_membus.wen   = 0;
+            out_membus.wdata = 0;
+            out_membus.wmask = 0;
+        }
+        if state == State::WaitValid {
+            case owner {
+                Owner::I: {
+                    i_membus.rvalid = out_membus.rvalid;
+                    i_membus.rdata  = out_membus.rdata;
+                }
+                Owner::D: {
+                    d_membus.rvalid = out_membus.rvalid;
+                    d_membus.rdata  = out_membus.rdata;
+                }
+            }
+        }
+    }
+}

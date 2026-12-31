@@ -1,0 +1,107 @@
+import eei::*;
+
+module membus_delay (
+    clk      : input   clock             ,
+    rst      : input   reset             ,
+    delay_min: input   logic         <8> ,
+    delay_max: input   logic         <8> ,
+    stall_en : input   logic             ,
+    seed     : input   logic         <16>,
+    slave    : modport Membus::slave     ,
+    master   : modport Membus::master    ,
+) {
+    enum State {
+        Idle,
+        Delay,
+        Issue,
+        WaitValid,
+    }
+    struct Request {
+        addr : Addr                        ,
+        wen  : logic                       ,
+        wdata: logic<MEMBUS_DATA_WIDTH>    ,
+        wmask: logic<MEMBUS_DATA_WIDTH / 8>,
+    }
+
+    var state       : State      ;
+    var req_saved   : Request    ;
+    var delay_count : logic  <8> ;
+    var lfsr_state  : logic  <16>;
+    let lfsr        : logic  <16> = if lfsr_state == 0 ? (if seed == 0 ? 16'hace1 : seed) : lfsr_state;
+    let lfsr_next   : logic  <16> = {lfsr[14:0], lfsr[15] ^ lfsr[13] ^ lfsr[12] ^ lfsr[10]};
+    let span        : logic  <9>  = {1'b0, delay_max} - {1'b0, delay_min} + 9'd1;
+    let rem         : logic  <9>  = {1'b0, lfsr[7:0]} % span;
+    let target_delay: logic  <8>  = delay_min + rem[7:0];
+
+    always_ff {
+        if_reset {
+            req_saved   = 0;
+            delay_count = 0;
+            lfsr_state  = 0;
+            state       = State::Idle;
+        } else {
+            lfsr_state = lfsr_next;
+            case state {
+                State::Idle: {
+                    if slave.valid && slave.ready {
+                        req_saved = Request'{addr: slave.addr, wen: slave.wen, wdata: slave.wdata, wmask: slave.wmask,};
+                        if target_delay == 0 {
+                            state = State::Issue;
+                        } else {
+                            delay_count = target_delay;
+                            state       = State::Delay;
+                        }
+                    }
+                }
+                State::Delay: {
+                    if delay_count == 0 {
+                        state = State::Issue;
+                    } else {
+                        delay_count -= 1;
+                    }
+                }
+                State::Issue: {
+                    if master.ready {
+                        state = State::WaitValid;
+                    }
+                }
+                State::WaitValid: {
+                    if master.rvalid {
+                        state = State::Idle;
+                    }
+                }
+            }
+        }
+    }
+
+    always_comb {
+        slave.ready  = 0;
+        slave.rvalid = 0;
+        slave.rdata  = 0;
+
+        master.valid = 0;
+        master.addr  = 0;
+        master.wen   = 0;
+        master.wdata = 0;
+        master.wmask = 0;
+
+        case state {
+            State::Idle: {
+                slave.ready = !(stall_en && lfsr[15]);
+            }
+            State::Issue: {
+                master.valid = 1;
+                master.addr  = req_saved.addr;
+                master.wen   = req_saved.wen;
+                master.wdata = req_saved.wdata;
+                master.wmask = req_saved.wmask;
+            }
+            State::WaitValid: {
+                master.valid = 0;
+                slave.rvalid = master.rvalid;
+                slave.rdata  = master.rdata;
+            }
+            State::Delay: {}
+        }
+    }
+}
