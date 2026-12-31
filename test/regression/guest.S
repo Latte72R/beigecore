@@ -255,15 +255,16 @@ independent:
     check t0, 42
     check t2, 43
 #elif CASE == 22
+    .balign 8
     li a0, 17
 consumer:
     add a1, a0, a0
     check a1, 34
 #elif CASE == 23
-    li a0, 17
+    .balign 8
+    li a0, 0x10000
 product:
     mul t0, a0, a0
-    nop
 load:
     ld t1, 0(s1)
     nop
@@ -271,7 +272,7 @@ alu:
     addi t2, a0, 1
     add a1, t0, t1
     add a1, a1, t2
-    check a1, 307
+    check a1, 0x100010001
 #elif CASE == 26
     li t0, 81
     li t1, 9
@@ -299,8 +300,8 @@ link:
 train:
     li ra, 0
     la t0, target
-    sd t0, 0(s1)
-    ld t0, 0(s1)
+    li t2, 1
+    div t0, t0, t2
     j jump
 target:
     la t1, link
