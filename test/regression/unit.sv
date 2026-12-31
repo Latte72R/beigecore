@@ -289,6 +289,203 @@ module unit;
         tick(); assert (!done);
     endtask
 
+    core___membus_if__eei_MEMBUS_DATA_WIDTH__eei_XLEN arb_i();
+    core___membus_if__eei_MEMBUS_DATA_WIDTH__eei_XLEN arb_d();
+    core___membus_if__eei_MEMBUS_DATA_WIDTH__eei_XLEN arb_out();
+    core_membus_arbiter arbiter(clk, rst, arb_i, arb_d, arb_out);
+
+    task automatic arbiter_test;
+        logic [63:0] mem [0:15];
+        bit          out_busy;
+        int          ready_wait;
+        int          resp_cnt;
+        logic [63:0] resp_data;
+
+        // 1サイクル進める下流スレーブ付きステップヘルパー
+        // 下流は ready を 2 サイクル待たせてから受理し、3 サイクル後に rvalid を返す
+        for (int i = 0; i < 16; i++) mem[i] = 64'd0;
+        arb_i.valid = 0; arb_i.addr = 0; arb_i.wen = 0; arb_i.wdata = 0; arb_i.wmask = 0;
+        arb_d.valid = 0; arb_d.addr = 0; arb_d.wen = 0; arb_d.wdata = 0; arb_d.wmask = 0;
+        arb_out.ready = 0; arb_out.rvalid = 0; arb_out.rdata = 0;
+        out_busy = 0; ready_wait = 0; resp_cnt = 0; resp_data = 0;
+        reset();
+
+        // 共通のシミュレーションステップ（最大 max_cyc サイクル回し、I/D の期待完了を待つ）
+        // Scenario 1a: D Write 0x10 = 64'h11223344_55667788 (wmask=ff)
+        begin
+            bit d_sent = 0, d_done = 0;
+            arb_d.valid = 1; arb_d.addr = 'h10; arb_d.wen = 1;
+            arb_d.wdata = 64'h1122_3344_5566_7788; arb_d.wmask = 8'hff;
+            for (int cyc = 0; cyc < 30 && !d_done; cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!arb_i.rvalid) else $fatal(1, "FAIL arbiter S1a: unexpected I rvalid");
+                if (out_busy && !arb_out.rvalid)
+                    assert (!arb_out.valid) else $fatal(1, "FAIL arbiter S1a: out_membus.valid while busy");
+                if (arb_d.valid && arb_d.ready) d_sent = 1;
+                if (arb_d.rvalid) d_done = 1;
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    if (arb_out.wen) begin
+                        for (int b = 0; b < 8; b++)
+                            if (arb_out.wmask[b]) mem[idx][b*8 +: 8] = arb_out.wdata[b*8 +: 8];
+                        resp_data = 64'd0;
+                    end else begin
+                        resp_data = mem[idx];
+                    end
+                    out_busy = 1; resp_cnt = 3; ready_wait = 2;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0;
+                    else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) begin
+                    ready_wait--;
+                end
+                tick();
+                if (d_sent) arb_d.valid = 0;
+            end
+            assert (d_done) else $fatal(1, "FAIL arbiter S1a: D write timed out");
+        end
+
+        // Scenario 1b: D Partial Write 0x10 下位2バイト = aabb (wmask=03) -> Read 検証
+        begin
+            bit d_sent = 0, d_done = 0;
+            arb_d.valid = 1; arb_d.addr = 'h10; arb_d.wen = 1;
+            arb_d.wdata = 64'h0000_0000_0000_aabb; arb_d.wmask = 8'h03;
+            for (int cyc = 0; cyc < 30 && !d_done; cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!arb_i.rvalid) else $fatal(1, "FAIL arbiter S1b: unexpected I rvalid");
+                if (arb_d.valid && arb_d.ready) d_sent = 1;
+                if (arb_d.rvalid) d_done = 1;
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    if (arb_out.wen) begin
+                        for (int b = 0; b < 8; b++)
+                            if (arb_out.wmask[b]) mem[idx][b*8 +: 8] = arb_out.wdata[b*8 +: 8];
+                        resp_data = 64'd0;
+                    end else resp_data = mem[idx];
+                    out_busy = 1; resp_cnt = 2; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (d_sent) arb_d.valid = 0;
+            end
+            assert (d_done) else $fatal(1, "FAIL arbiter S1b: D partial write timed out");
+        end
+
+        // Scenario 2: I 単体 Read 0x10 -> 64'h11223344_5566aabb
+        begin
+            bit i_sent = 0, i_done = 0;
+            logic [63:0] got = 0;
+            arb_i.valid = 1; arb_i.addr = 'h10; arb_i.wen = 0;
+            for (int cyc = 0; cyc < 30 && !i_done; cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!arb_d.rvalid) else $fatal(1, "FAIL arbiter S2: unexpected D rvalid");
+                if (arb_i.valid && arb_i.ready) i_sent = 1;
+                if (arb_i.rvalid) begin i_done = 1; got = arb_i.rdata; end
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    resp_data = mem[idx];
+                    out_busy = 1; resp_cnt = 2; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (i_sent) arb_i.valid = 0;
+            end
+            assert (i_done && got == 64'h1122_3344_5566_aabb)
+                else $fatal(1, "FAIL arbiter S2: I read got=%h", got);
+        end
+
+        // Scenario 3: I (Read 0x10) と D (Write 0x20 = cafe_babe_dead_beef) の同時要求
+        begin
+            bit i_sent = 0, d_sent = 0, i_done = 0, d_done = 0;
+            logic [63:0] got_i = 0;
+            arb_i.valid = 1; arb_i.addr = 'h10; arb_i.wen = 0;
+            arb_d.valid = 1; arb_d.addr = 'h20; arb_d.wen = 1;
+            arb_d.wdata = 64'hcafe_babe_dead_beef; arb_d.wmask = 8'hff;
+            for (int cyc = 0; cyc < 50 && !(i_done && d_done); cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!(arb_i.rvalid && arb_d.rvalid))
+                    else $fatal(1, "FAIL arbiter S3: both I and D rvalid at same cycle");
+                if (out_busy && !arb_out.rvalid)
+                    assert (!arb_out.valid) else $fatal(1, "FAIL arbiter S3: out_membus.valid while busy");
+                if (arb_i.valid && arb_i.ready) i_sent = 1;
+                if (arb_d.valid && arb_d.ready) d_sent = 1;
+                if (arb_i.rvalid) begin
+                    assert (!i_done) else $fatal(1, "FAIL arbiter S3: duplicate I rvalid");
+                    i_done = 1; got_i = arb_i.rdata;
+                end
+                if (arb_d.rvalid) begin
+                    assert (!d_done) else $fatal(1, "FAIL arbiter S3: duplicate D rvalid");
+                    d_done = 1;
+                end
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    if (arb_out.wen) begin
+                        for (int b = 0; b < 8; b++)
+                            if (arb_out.wmask[b]) mem[idx][b*8 +: 8] = arb_out.wdata[b*8 +: 8];
+                        resp_data = 64'd0;
+                    end else resp_data = mem[idx];
+                    out_busy = 1; resp_cnt = 2; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (i_sent) arb_i.valid = 0;
+                if (d_sent) arb_d.valid = 0;
+            end
+            assert (i_done && d_done && got_i == 64'h1122_3344_5566_aabb && mem[4] == 64'hcafe_babe_dead_beef)
+                else $fatal(1, "FAIL arbiter S3: i_done=%0d d_done=%0d got_i=%h mem[4]=%h",
+                            i_done, d_done, got_i, mem[4]);
+        end
+
+        // Scenario 4: I (Read 0x20) 処理中に、遅れて D (Read 0x10) が到着
+        begin
+            bit i_sent = 0, d_sent = 0, i_done = 0, d_done = 0;
+            logic [63:0] got_i = 0, got_d = 0;
+            arb_i.valid = 1; arb_i.addr = 'h20; arb_i.wen = 0;
+            for (int cyc = 0; cyc < 50 && !(i_done && d_done); cyc++) begin
+                // 2サイクル遅れて D を発行
+                if (cyc == 2 && !d_sent) begin
+                    arb_d.valid = 1; arb_d.addr = 'h10; arb_d.wen = 0;
+                end
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                if (arb_i.valid && arb_i.ready) i_sent = 1;
+                if (arb_d.valid && arb_d.ready) d_sent = 1;
+                if (arb_i.rvalid) begin i_done = 1; got_i = arb_i.rdata; end
+                if (arb_d.rvalid) begin d_done = 1; got_d = arb_d.rdata; end
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    resp_data = mem[idx];
+                    out_busy = 1; resp_cnt = 3; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (i_sent) arb_i.valid = 0;
+                if (d_sent) arb_d.valid = 0;
+            end
+            assert (i_done && d_done && got_i == 64'hcafe_babe_dead_beef && got_d == 64'h1122_3344_5566_aabb)
+                else $fatal(1, "FAIL arbiter S4: i_done=%0d d_done=%0d got_i=%h got_d=%h",
+                            i_done, d_done, got_i, got_d);
+        end
+    endtask
+
     core_aclint_if irq();
     core___membus_if__eei_MEMBUS_DATA_WIDTH__eei_XLEN timer();
     core_aclint_memory aclint(clk, rst, timer, irq);
@@ -349,6 +546,8 @@ module unit;
         $display("PASS 32 33 fetch redirect");
         redirect_delayed(0); redirect_delayed(1); redirect_delayed(2);
         $display("PASS fetch delayed redirect (modes 0,1,2)");
+        arbiter_test();
+        $display("PASS membus_arbiter");
         bimodal(); $display("PASS 36 bimodal");
         multiply(0, 2); multiply(1, 3); multiply('hffff, 3);
         multiply('h10000, 4); multiply(64'h8000000000000000, 6); multiply('1, 6);
