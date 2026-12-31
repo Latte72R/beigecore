@@ -20,6 +20,7 @@
         <File path="../target/inst_gen_pkg.sv" type="file.verilog" enable="1"/>
         <File path="../target/issue_queue.sv" type="file.verilog" enable="1"/>
         <File path="../target/membus_if.sv" type="file.verilog" enable="1"/>
+        <File path="../target/membus_arbiter.sv" type="file.verilog" enable="1"/>
         <File path="../target/aclint_memory.sv" type="file.verilog" enable="1"/>
         <File path="../target/amounit.sv" type="file.verilog" enable="1"/>
         <File path="../target/memunit.sv" type="file.verilog" enable="1"/>
