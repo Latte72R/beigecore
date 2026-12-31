@@ -7,18 +7,26 @@ module top #(
     param ROM_FILEPATH       : string = "ROM_FILE_PATH",
 ) (
     #[ifdef(TEST_MODE)]
-    test_success : output bit     ,
-    MMAP_DBG_ADDR: input  Addr    ,
-    clk          : input  clock   ,
-    rst          : input  reset   ,
-    led          : output UIntX   ,
-    uart_rx_valid: input  logic   ,
-    uart_rx_ready: output logic   ,
-    uart_rx_data : input  logic<8>,
-    uart_tx_valid: output logic   ,
-    uart_tx_ready: input  logic   ,
-    uart_tx_data : output logic<8>,
-    poweroff     : output logic   ,
+    test_success: output bit,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_min: input logic<8>,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_max: input logic<8>,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_stall: input logic,
+    #[ifdef(RAM_DELAY)]
+    ram_delay_seed: input  logic<16>,
+    MMAP_DBG_ADDR : input  Addr     ,
+    clk           : input  clock    ,
+    rst           : input  reset    ,
+    led           : output UIntX    ,
+    uart_rx_valid : input  logic    ,
+    uart_rx_ready : output logic    ,
+    uart_rx_data  : input  logic<8> ,
+    uart_tx_valid : output logic    ,
+    uart_tx_ready : input  logic    ,
+    uart_tx_data  : output logic<8> ,
+    poweroff      : output logic    ,
 ) {
     // アドレスをデータ単位でのアドレスに変換する
     function addr_to_memaddr::<DATA_WIDTH: u32, ADDR_WIDTH: u32> (
@@ -49,13 +57,41 @@ module top #(
     inst uart_membus : Membus;
     inst uart_backend: uart_if;
 
-    inst arbiter: membus_arbiter (
-        clk                     ,
-        rst                     ,
-        i_membus  : i_ram_membus,
-        d_membus  : d_ram_membus,
-        out_membus: ram_membus  ,
-    );
+    #[ifdef(RAM_DELAY)]
+    {
+        // RAMへのアクセスに遅延を挿入する場合
+        inst ram_req_membus: Membus;
+
+        inst arbiter: membus_arbiter (
+            clk                       ,
+            rst                       ,
+            i_membus  : i_ram_membus  ,
+            d_membus  : d_ram_membus  ,
+            out_membus: ram_req_membus,
+        );
+
+        inst ram_delay: membus_delay (
+            clk                       ,
+            rst                       ,
+            delay_min: ram_delay_min  ,
+            delay_max: ram_delay_max  ,
+            stall_en : ram_delay_stall,
+            seed     : ram_delay_seed ,
+            slave    : ram_req_membus ,
+            master   : ram_membus     ,
+        );
+    }
+
+    #[ifndef(RAM_DELAY)]
+    {
+        inst arbiter: membus_arbiter (
+            clk                     ,
+            rst                     ,
+            i_membus  : i_ram_membus,
+            d_membus  : d_ram_membus,
+            out_membus: ram_membus  ,
+        );
+    }
 
     always_comb {
         uart_backend.rx_valid = uart_rx_valid;

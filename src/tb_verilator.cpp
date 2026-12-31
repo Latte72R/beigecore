@@ -126,6 +126,20 @@ int main(int argc, char **argv) {
   Vcore_top *dut = new Vcore_top();
   dut->MMAP_DBG_ADDR = DBG_ADDR;
 
+#ifdef RAM_DELAY
+  auto get_env_u64 = [](const char *name, unsigned long long fallback) {
+    const char *v = getenv(name);
+    return (v == nullptr || *v == '\0') ? fallback
+                                        : std::strtoull(v, nullptr, 0);
+  };
+  dut->ram_delay_min = static_cast<uint8_t>(get_env_u64("RAM_DELAY_MIN", 0));
+  dut->ram_delay_max = static_cast<uint8_t>(get_env_u64("RAM_DELAY_MAX", 0));
+  dut->ram_delay_stall =
+      static_cast<uint8_t>(get_env_u64("RAM_DELAY_STALL", 0) != 0);
+  dut->ram_delay_seed =
+      static_cast<uint16_t>(get_env_u64("RAM_DELAY_SEED", 0xace1));
+#endif
+
   dut->uart_rx_valid = 0;
   dut->uart_rx_data = 0;
   dut->uart_tx_ready = 1;
