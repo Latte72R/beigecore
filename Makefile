@@ -335,7 +335,7 @@ endif
 guest-tests-delay: $(DELAY_SIM) ## Run selected timing-independent guest tests under RAM delay
 	@mkdir -p $(REG_DIR)/delay
 	@set -e; \
-	for c in 56 57 58; do \
+	for c in 56 57 58 59 60; do \
 		$(RISCV_CC) -nostdlib -march=rv64imac_zicsr -mabi=lp64 \
 			-Wl,-Ttext=0x80000000 -DCASE=$$c test/regression/guest.S -o $(REG_DIR)/delay/$$c; \
 		$(RISCV_OBJCOPY) -O binary $(REG_DIR)/delay/$$c $(REG_DIR)/delay/$$c.bin; \
