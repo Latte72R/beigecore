@@ -78,9 +78,7 @@ module unit_core;
         imem.rvalid = 0;
         imem.rdata = 0;
         fetch.is_redirect = 0;
-        fetch.pred_fetch_request = 0;
         fetch.next_pc = 0;
-        fetch.redirect_fetch_pc = 0;
         fetch.rready = 0;
         reset();
         imem.ready = 1;
@@ -94,15 +92,12 @@ module unit_core;
             repeat (4) tick();
         end
         fetch.is_redirect = 1;
-        fetch.pred_fetch_request = 1;
         fetch.next_pc = 'h2002;
-        fetch.redirect_fetch_pc = 'h2002;
         imem.rvalid = 1;
         imem.ready = accept;
         #1; assert (imem.valid && imem.addr == 'h2000);
         tick();
         fetch.is_redirect = 0;
-        fetch.pred_fetch_request = 0;
         imem.rvalid = 0;
         imem.ready = 1;
         if (!accept) begin
@@ -123,9 +118,9 @@ module unit_core;
     endtask
 
     // 遅延メモリ (レイテンシ5サイクル) に対する redirect の再現テスト
-    // mode 0: 応答待ち中に is_redirect (ケース1)
-    // mode 1: pred_fetch_request と EX訂正が同サイクル衝突 (ケース2)
-    // mode 2: 通常フェッチ受理と同サイクルに EX訂正 (ケース3)
+    // mode 0: 応答待ち中に is_redirect (古い応答を破棄して target_pc へ)
+    // mode 1: Idle 時に is_redirect かつ ready=1 (同サイクルに target_pc を即時要求)
+    // mode 2: Idle 時に is_redirect かつ ready=0 (翌サイクルに target_pc を再要求)
     task automatic redirect_delayed(input int mode);
         Addr     target_pc;
         logic [31:0] expected_inst;
@@ -135,9 +130,7 @@ module unit_core;
         imem.rvalid = 0;
         imem.rdata = 0;
         fetch.is_redirect = 0;
-        fetch.pred_fetch_request = 0;
         fetch.next_pc = 0;
-        fetch.redirect_fetch_pc = 0;
         fetch.rready = 1;
         for (int i = 0; i < FETCH_DELAY_LAT; i++) begin
             fetch_pipe_v[i] = 0;
@@ -168,22 +161,23 @@ module unit_core;
         end else if (mode == 1) begin
             target_pc = 'h4000;
             fetch.is_redirect = 1;
-            fetch.pred_fetch_request = 1;
-            fetch.redirect_fetch_pc = 'h3000;
             fetch.next_pc = target_pc;
-            #1; assert (imem.valid && imem.ready && imem.addr == 'h3000);
+            #1; assert (imem.valid && imem.ready && imem.addr == target_pc);
             fetch_pipe_v[FETCH_DELAY_LAT-1] = 1; fetch_pipe_a[FETCH_DELAY_LAT-1] = imem.addr;
             tick();
             fetch.is_redirect = 0;
-            fetch.pred_fetch_request = 0;
         end else begin
             target_pc = 'h5000;
+            imem.ready = 0;
             fetch.is_redirect = 1;
             fetch.next_pc = target_pc;
-            #1; assert (imem.valid && imem.ready && imem.addr == INITIAL_PC);
-            fetch_pipe_v[FETCH_DELAY_LAT-1] = 1; fetch_pipe_a[FETCH_DELAY_LAT-1] = imem.addr;
+            #1; assert (imem.valid && imem.addr == target_pc);
             tick();
             fetch.is_redirect = 0;
+            imem.ready = 1;
+            #1; assert (imem.valid && imem.ready && imem.addr == target_pc);
+            fetch_pipe_v[FETCH_DELAY_LAT-1] = 1; fetch_pipe_a[FETCH_DELAY_LAT-1] = imem.addr;
+            tick();
         end
 
         expected_inst = 32'h0000_0093 | ({16'b0, target_pc[15:12], 12'b0} << 8);

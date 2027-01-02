@@ -194,23 +194,17 @@ module inst_fetcher (
     var fetch_state      : FetchState;
     var inflight_fetch_pc: Addr      ;
 
-    let redirect_addr  : Addr = {core_if.next_pc[XLEN - 1:3], 3'b0};
-    let prediction_addr: Addr = {core_if.redirect_fetch_pc[XLEN - 1:3], 3'b0};
+    let redirect_addr: Addr = {core_if.next_pc[XLEN - 1:3], 3'b0};
+    let req_addr     : Addr = if core_if.is_redirect ? redirect_addr : fetch_pc;
 
     always_comb {
         mem_if.wen   = 0;
         mem_if.wdata = 0;
         mem_if.wmask = 0;
 
-        let can_request: logic = fetch_state == FetchState::Idle || mem_if.rvalid;
-        if core_if.pred_fetch_request {
-            // Decode 段で分岐予測が Taken になったとき
-            mem_if.valid = can_request;
-            mem_if.addr  = prediction_addr;
-        } else {
-            mem_if.valid = fetch_fifo_wready && can_request;
-            mem_if.addr  = fetch_pc;
-        }
+        let can_request : logic = fetch_state == FetchState::Idle || mem_if.rvalid;
+        mem_if.valid = can_request && (core_if.is_redirect || fetch_fifo_wready);
+        mem_if.addr  = req_addr;
     }
 
     // memory -> fetch_fifo
@@ -221,7 +215,6 @@ module inst_fetcher (
     }
 
     let req_accepted     : logic = mem_if.valid && mem_if.ready;
-    let pred_hit         : logic = core_if.pred_fetch_request && prediction_addr == redirect_addr;
     let old_still_waiting: logic = fetch_state != FetchState::Idle && !mem_if.rvalid;
 
     always_ff {
@@ -231,23 +224,17 @@ module inst_fetcher (
             inflight_fetch_pc = 0;
         } else {
             fetch_state = switch {
-                req_accepted && core_if.is_redirect && !pred_hit: FetchState::WaitDiscard,
-                req_accepted                                    : FetchState::WaitValid,
-                old_still_waiting && core_if.is_redirect        : FetchState::WaitDiscard,
-                old_still_waiting                               : fetch_state,
-                default                                         : FetchState::Idle,
+                req_accepted                            : FetchState::WaitValid,
+                old_still_waiting && core_if.is_redirect: FetchState::WaitDiscard,
+                old_still_waiting                       : fetch_state,
+                default                                 : FetchState::Idle,
             };
             fetch_pc = switch {
-                core_if.is_redirect && pred_hit && req_accepted: redirect_addr + 8,
-                core_if.is_redirect                            : redirect_addr,
-                req_accepted                                   : fetch_pc + 8,
-                default                                        : fetch_pc,
+                req_accepted       : req_addr + 8,
+                core_if.is_redirect: redirect_addr,
+                default            : fetch_pc,
             };
-            inflight_fetch_pc = switch {
-                pred_hit && req_accepted: redirect_addr,
-                req_accepted            : fetch_pc,
-                default                 : inflight_fetch_pc,
-            };
+            inflight_fetch_pc = if req_accepted ? req_addr : inflight_fetch_pc;
         }
     }
 
