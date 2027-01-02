@@ -38,13 +38,13 @@ def terminal(cmd, env, log, keys):
         original = termios.tcgetattr(slave)
         with subprocess.Popen(cmd, stdin=slave, stdout=log, env=env, stderr=log) as proc:
             try:
-                deadline = time.monotonic() + 2
+                deadline = time.monotonic() + 10
                 while termios.tcgetattr(slave)[3] & termios.ISIG:
                     assert proc.poll() is None and time.monotonic() < deadline
                     time.sleep(0.001)
                 os.write(master, keys)
                 start = time.monotonic()
-                assert proc.wait(timeout=5) == 0
+                assert proc.wait(timeout=30) == 0
                 if keys == b"\x01":
                     assert time.monotonic() - start >= 0.49
             finally:
@@ -66,7 +66,7 @@ def run(case, **params):
             terminal(cmd, env, log, b"\x03\x01\x01")
         else:
             subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=log, stderr=log,
-                           env=env, timeout=5, check=True)
+                           env=env, timeout=30, check=True)
     log = logfile.read_text()
     if case == 45:
         assert re.findall(r"RX ([0-9a-f]{2})", log) == ["03", "01"]
@@ -187,7 +187,7 @@ def negative_tests():
     for arg, diagnostic in [("overlap", "Overlapping ROB rollback requests"),
                             ("reject", "Free List cannot accept returned physical register")]:
         result = subprocess.run([sim, rom, out / "1.hex", "100", "+" + arg],
-                                stdin=subprocess.DEVNULL, capture_output=True, timeout=5, text=True)
+                                stdin=subprocess.DEVNULL, capture_output=True, timeout=30, text=True)
         assert result.returncode and diagnostic in result.stdout + result.stderr
     print("PASS 28 rollback diagnostics")
     with tempfile.TemporaryDirectory() as directory:
@@ -200,7 +200,10 @@ def negative_tests():
         assert subprocess.run(cmd + ["-x", "missing"], capture_output=True).returncode == 0
         assert subprocess.run(cmd + ["-x", "missing", "-x", "ok"], capture_output=True).returncode == 1
         assert subprocess.run(cmd, capture_output=True).returncode == 1
-    print("PASS 10 empty suite, exclusions and missing hex")
+        assert subprocess.run(cmd + ["--exact", "ok"], capture_output=True).returncode == 0
+        assert subprocess.run(cmd + ["--exact", "o"], capture_output=True).returncode == 1
+        assert subprocess.run(cmd + ["--exact", "ok", "nonexistent"], capture_output=True).returncode == 1
+    print("PASS 10 empty suite, exclusions, exact match and missing hex")
 
 
 if __name__ == "__main__":

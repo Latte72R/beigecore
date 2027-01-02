@@ -15,6 +15,13 @@ VERILATOR_FLAGS ?= -DTEST_MODE
 VERILATOR_CPPFLAGS := $(filter -D%,$(VERILATOR_FLAGS))
 VERYL_SRCS := $(wildcard src/*.veryl)
 
+DELAY_SIM_DIR := $(OBJ_DIR)_delay
+DELAY_SIM := $(DELAY_SIM_DIR)/sim
+DELAY_VERILATOR_FLAGS ?= -DTEST_MODE -DRAM_DELAY
+DELAY_VERILATOR_CPPFLAGS := $(filter -D%,$(DELAY_VERILATOR_FLAGS))
+RV_DELAY_RESULT_DIR ?= results/delay
+RV_DELAY_CYCLES ?= 1000000
+
 DEBUG_SIM_DIR := $(OBJ_DIR)_debug
 DEBUG_SIM := $(DEBUG_SIM_DIR)/V$(PROJECT)_$(SIM_TOP)
 DEBUG_VERILATOR_FLAGS ?= $(VERILATOR_FLAGS) -DENABLE_DEBUG_INPUT
@@ -98,7 +105,7 @@ OPENSBI_ARGS := PLATFORM=generic \
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean sim test riscv-tests regression-tests debug konata bench synth synth-top
+.PHONY: help build clean sim test riscv-tests riscv-tests-delay unit-tests guest-tests regression-tests debug konata bench synth synth-top
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "}; /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -111,7 +118,7 @@ $(FILELIST): $(VERYL_SRCS) Veryl.toml Veryl.lock
 
 clean: ## Clean generated files
 	veryl clean
-	rm -rf $(OBJ_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR) $(OS_SIM_DIR) $(REG_DIR)
+	rm -rf $(OBJ_DIR) $(DELAY_SIM_DIR) $(DEBUG_SIM_DIR) $(KONATA_SIM_DIR) $(OS_SIM_DIR) $(REG_DIR) $(RV_DELAY_RESULT_DIR) test/regression/__pycache__
 
 $(OBJ_DIR)/$(SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 	verilator --cc $(VERILATOR_FLAGS) \
@@ -122,6 +129,16 @@ $(OBJ_DIR)/$(SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 		--Mdir $(OBJ_DIR)
 	$(MAKE) -C $(OBJ_DIR) -f V$(PROJECT)_$(SIM_TOP).mk
 	mv $(OBJ_DIR)/V$(PROJECT)_$(SIM_TOP) $(OBJ_DIR)/$(SIM)
+
+$(DELAY_SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
+	verilator --cc $(DELAY_VERILATOR_FLAGS) \
+		$(if $(DELAY_VERILATOR_CPPFLAGS),-CFLAGS "$(DELAY_VERILATOR_CPPFLAGS)") \
+		-f $(FILELIST) \
+		--exe $(TB) \
+		--top-module $(PROJECT)_$(SIM_TOP) \
+		--Mdir $(DELAY_SIM_DIR)
+	$(MAKE) -C $(DELAY_SIM_DIR) -f V$(PROJECT)_$(SIM_TOP).mk
+	mv $(DELAY_SIM_DIR)/V$(PROJECT)_$(SIM_TOP) $(DELAY_SIM)
 
 $(DEBUG_SIM): $(FILELIST) $(VERYL_SRCS) $(TB) Makefile
 	verilator --cc $(DEBUG_VERILATOR_FLAGS) \
@@ -164,6 +181,22 @@ riscv-tests: $(OBJ_DIR)/$(SIM) ## Run the RISC-V ISA tests
 		echo "== $$filter =="; \
 		python3 test/test.py --rom $(BOOTROM_HEX) -r $(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
 			-o results/$$filter $(OBJ_DIR)/$(SIM) $(RV_TEST_DIR) $$filter || status=$$?; \
+	done; \
+	exit $$status
+
+riscv-tests-delay: $(DELAY_SIM) ## Run the RISC-V ISA tests with fixed and random RAM delay
+	@status=0; \
+	for profile in "fixed:5:5:0:0x1234" "random:2:10:1:0xace1"; do \
+		old_ifs=$$IFS; IFS=:; set -- $$profile; IFS=$$old_ifs; \
+		name=$$1; dmin=$$2; dmax=$$3; stall=$$4; seed=$$5; \
+		echo "=== RAM_DELAY $$name (min=$$dmin max=$$dmax stall=$$stall seed=$$seed) ==="; \
+		for filter in $(RV_TEST_FILTER); do \
+			echo "== $$name / $$filter =="; \
+			RAM_DELAY_MIN=$$dmin RAM_DELAY_MAX=$$dmax RAM_DELAY_STALL=$$stall RAM_DELAY_SEED=$$seed \
+			python3 test/test.py --rom $(BOOTROM_HEX) -r -t 30 --cycles $(RV_DELAY_CYCLES) \
+				$(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
+				-o $(RV_DELAY_RESULT_DIR)/$$name/$$filter $(DELAY_SIM) $(RV_TEST_DIR) $$filter || status=$$?; \
+		done; \
 	done; \
 	exit $$status
 
@@ -258,11 +291,25 @@ run-os: $(OS_SIM) os-image
 	$(OS_SIM) $(OS_BOOTROM_HEX) $(OPENSBI_OS_HEX)
 
 REG_DIR := $(OBJ_DIR)_regression
+UNIT_DIR := test/regression/unit
+UNIT_BUILD := $(REG_DIR)/unit
+UNIT_NAMES := core arbiter delay
+UNIT_VERILATOR_FLAGS := --binary --timing --assert --output-split-cfuncs 0
 
-regression-tests: $(REG_DIR)/Vcore_top $(REG_DIR)/unit/Vunit ## Run directed regression tests
+.PHONY: $(addprefix unit-,$(UNIT_NAMES))
+.PRECIOUS: $(UNIT_BUILD)/%/sim
+
+unit-tests: $(addprefix unit-,$(UNIT_NAMES)) ## Run all SystemVerilog unit tests
+
+$(addprefix unit-,$(UNIT_NAMES)): unit-%: $(UNIT_BUILD)/%/sim
+	@log=$(UNIT_BUILD)/$*.log; \
+	timeout 60 $< >$$log 2>&1 || { cat $$log; exit 1; }; \
+	cat $$log; \
+	grep -Fxq "UNIT DONE" $$log || { echo "ERROR: missing UNIT DONE in $$log"; exit 1; }
+
+guest-tests: $(REG_DIR)/Vcore_top ## Run lint, directed guest tests, and boot ROM isolation
 	verilator --lint-only -DSYNTHESIS -f $(FILELIST) --top-module core_top
 	@echo "PASS 46 synthesis lint"
-	$(REG_DIR)/unit/Vunit
 	python3 test/regression/run.py $(REG_DIR) $(BOOTROM_HEX) $(RISCV_CC) $(RISCV_OBJCOPY) $(RV_TEST_FILTER)
 ifneq ($(wildcard $(BOOTROM_SOURCE)),)
 	cp $(BOOTROM_HEX) $(REG_DIR)/original.hex
@@ -275,12 +322,21 @@ else
 	@echo "SKIP 47 missing $(BOOTROM_SOURCE)"
 endif
 
+regression-tests: ## Run unit tests and directed regression tests
+	$(MAKE) unit-tests
+	$(MAKE) guest-tests
+
 $(REG_DIR)/Vcore_top: $(FILELIST) $(VERYL_SRCS) $(TB) test/regression/monitor.sv Makefile
 	@mkdir -p $(REG_DIR)
 	+verilator --cc --build -j 4 -DLOG_PIPELINE -f $(FILELIST) test/regression/monitor.sv \
 		--exe $(abspath $(TB)) --top-module core_top --Mdir $(REG_DIR)
 
-$(REG_DIR)/unit/Vunit: $(FILELIST) $(VERYL_SRCS) test/regression/unit.sv Makefile
-	@mkdir -p $(REG_DIR)/unit
-	+verilator --binary --assert -j 4 -f $(FILELIST) test/regression/unit.sv \
-		--top-module unit --Mdir $(REG_DIR)/unit
+$(UNIT_BUILD)/%/sim: $(UNIT_DIR)/%.sv $(UNIT_DIR)/common.svh $(UNIT_DIR)/dpi_stubs.cpp $(FILELIST) $(VERYL_SRCS) Makefile
+	@mkdir -p $(@D)
+	+verilator $(UNIT_VERILATOR_FLAGS) -j 2 -I$(UNIT_DIR) -f $(FILELIST) $< $(abspath $(UNIT_DIR)/dpi_stubs.cpp) \
+		--top-module unit_$* --Mdir $(@D) -o sim
+	@if grep -lE '__Vtiming__[0-9]+__[0-9]+\(' $(@D)/*.cpp >/dev/null 2>&1; then \
+		echo "ERROR: Verilator split coroutine in $(@D)"; \
+		rm -f $@; \
+		exit 1; \
+	fi

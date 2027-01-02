@@ -2,13 +2,19 @@ name: CI
 
 on:
     push:
+        branches: [main]
     pull_request:
     workflow_dispatch:
+
+concurrency:
+    group: ci-${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
     make:
         name: make targets
         runs-on: ubuntu-24.04
+        timeout-minutes: 30
 
         steps:
             - name: Checkout
@@ -33,17 +39,30 @@ jobs:
               with:
                   version: nightly
 
-            - name: Show Veryl version
-              run: veryl --version
+            - name: Show tool versions
+              run: |
+                  veryl --version
+                  verilator --version
+                  g++ --version | head -n 1
+                  riscv64-unknown-elf-gcc --version | head -n 1
+
+            - name: Check Veryl formatting
+              run: veryl fmt --check
 
             - name: make build
               run: make build
 
-            - name: make sim
-              run: make sim
+            - name: make unit-tests
+              run: make -j2 unit-tests
 
-            - name: make test
-              run: make test
+            - name: make riscv-tests
+              run: make -j2 riscv-tests
+
+            - name: make guest-tests
+              run: make -j2 guest-tests
+
+            - name: make riscv-tests-delay
+              run: make -j2 riscv-tests-delay
 
             - name: make bench
               run: make bench COREMARK_ITERATIONS=1 COREMARK_CYCLES=20000000
@@ -55,6 +74,17 @@ jobs:
                   name: konata-trace
                   path: results/konata.log
                   if-no-files-found: warn
+
+            - name: Upload test failure logs
+              if: failure()
+              uses: actions/upload-artifact@v4
+              with:
+                  name: test-failure-logs
+                  path: |
+                      results/**/*.txt
+                      obj_dir_regression/*.log
+                      obj_dir_regression/unit/*.log
+                  if-no-files-found: ignore
 
             - name: make synth
               run: make synth
