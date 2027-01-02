@@ -43,6 +43,9 @@ TIMING_PATHS ?= 1
 RV_TEST_DIR ?= share/riscv-tests
 RV_TEST_FILTER ?= rv64ui-p- rv64um-p- rv64uc-p- rv64ua-p-
 RV_TEST_EXCLUDE ?= ma_data
+RV_PRIV_TESTS ?= \
+	rv64mi-p-csr rv64mi-p-illegal rv64mi-p-ma_fetch rv64mi-p-sbreak rv64mi-p-scall \
+	rv64si-p-csr rv64si-p-ma_fetch rv64si-p-sbreak rv64si-p-scall rv64si-p-wfi
 
 BOOTROM_HEX := test/bootrom.hex
 
@@ -105,7 +108,7 @@ OPENSBI_ARGS := PLATFORM=generic \
 
 .DEFAULT_GOAL := help
 
-.PHONY: help build clean sim test riscv-tests riscv-tests-delay unit-tests guest-tests regression-tests debug konata bench synth synth-top
+.PHONY: help build clean sim test riscv-tests riscv-tests-delay unit-tests guest-tests guest-tests-delay regression-tests debug konata bench synth synth-top
 
 help: ## Show this help
 	@awk 'BEGIN {FS = ":.*?## "}; /^[a-zA-Z_-]+:.*?## / {printf "\033[36m%-12s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
@@ -182,6 +185,9 @@ riscv-tests: $(OBJ_DIR)/$(SIM) ## Run the RISC-V ISA tests
 		python3 test/test.py --rom $(BOOTROM_HEX) -r $(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
 			-o results/$$filter $(OBJ_DIR)/$(SIM) $(RV_TEST_DIR) $$filter || status=$$?; \
 	done; \
+	echo "== priv (exact) =="; \
+	python3 test/test.py --rom $(BOOTROM_HEX) -r --exact \
+		-o results/priv $(OBJ_DIR)/$(SIM) $(RV_TEST_DIR) $(RV_PRIV_TESTS) || status=$$?; \
 	exit $$status
 
 riscv-tests-delay: $(DELAY_SIM) ## Run the RISC-V ISA tests with fixed and random RAM delay
@@ -197,6 +203,10 @@ riscv-tests-delay: $(DELAY_SIM) ## Run the RISC-V ISA tests with fixed and rando
 				$(foreach pattern,$(RV_TEST_EXCLUDE),--exclude $(pattern)) \
 				-o $(RV_DELAY_RESULT_DIR)/$$name/$$filter $(DELAY_SIM) $(RV_TEST_DIR) $$filter || status=$$?; \
 		done; \
+		echo "== $$name / priv (exact) =="; \
+		RAM_DELAY_MIN=$$dmin RAM_DELAY_MAX=$$dmax RAM_DELAY_STALL=$$stall RAM_DELAY_SEED=$$seed \
+		python3 test/test.py --rom $(BOOTROM_HEX) -r -t 30 --cycles $(RV_DELAY_CYCLES) --exact \
+			-o $(RV_DELAY_RESULT_DIR)/$$name/priv $(DELAY_SIM) $(RV_TEST_DIR) $(RV_PRIV_TESTS) || status=$$?; \
 	done; \
 	exit $$status
 
@@ -293,7 +303,7 @@ run-os: $(OS_SIM) os-image
 REG_DIR := $(OBJ_DIR)_regression
 UNIT_DIR := test/regression/unit
 UNIT_BUILD := $(REG_DIR)/unit
-UNIT_NAMES := core arbiter delay
+UNIT_NAMES := core amo csr arbiter delay
 UNIT_VERILATOR_FLAGS := --binary --timing --assert --output-split-cfuncs 0
 
 .PHONY: $(addprefix unit-,$(UNIT_NAMES))
@@ -321,6 +331,27 @@ ifneq ($(wildcard $(BOOTROM_SOURCE)),)
 else
 	@echo "SKIP 47 missing $(BOOTROM_SOURCE)"
 endif
+
+guest-tests-delay: $(DELAY_SIM) ## Run selected timing-independent guest tests under RAM delay
+	@mkdir -p $(REG_DIR)/delay
+	@set -e; \
+	for c in 56 57 58; do \
+		$(RISCV_CC) -nostdlib -march=rv64imac_zicsr -mabi=lp64 \
+			-Wl,-Ttext=0x80000000 -DCASE=$$c test/regression/guest.S -o $(REG_DIR)/delay/$$c; \
+		$(RISCV_OBJCOPY) -O binary $(REG_DIR)/delay/$$c $(REG_DIR)/delay/$$c.bin; \
+		python3 test/bin2hex.py 8 $(REG_DIR)/delay/$$c.bin > $(REG_DIR)/delay/$$c.hex; \
+		for profile in "fixed:5:5:0:0x1234" "random:2:10:1:0xace1"; do \
+			old_ifs=$$IFS; IFS=:; set -- $$profile; IFS=$$old_ifs; \
+			name=$$1; dmin=$$2; dmax=$$3; stall=$$4; seed=$$5; \
+			log=$(REG_DIR)/delay/$${c}_$${name}.log; \
+			DBG_ADDR=0x80005000 RAM_DELAY_MIN=$$dmin RAM_DELAY_MAX=$$dmax \
+			RAM_DELAY_STALL=$$stall RAM_DELAY_SEED=$$seed \
+			timeout 30 $(DELAY_SIM) $(BOOTROM_HEX) $(REG_DIR)/delay/$$c.hex 200000 \
+				</dev/null >$$log 2>&1 || true; \
+			grep -Fq "Psystem poweroff" $$log || { echo "FAIL guest-delay $$c ($$name)"; cat $$log; exit 1; }; \
+			echo "PASS guest-delay $$c ($$name)"; \
+		done; \
+	done
 
 regression-tests: ## Run unit tests and directed regression tests
 	$(MAKE) unit-tests

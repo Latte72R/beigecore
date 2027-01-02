@@ -214,7 +214,8 @@ if __name__ == "__main__":
     assert required <= set(filters), f"Missing test filters: {required - set(filters)}"
     print("PASS 50 default ISA filters")
     for case in [1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20,
-                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52, 53, 54, 55]:
+                 21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52, 53, 54, 55,
+                 56, 57, 58]:
         variants = [{}]
         if case == 8:
             variants = [dict(OFFSET=n) for n in (0, 2, 4, 6)]

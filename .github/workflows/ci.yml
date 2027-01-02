@@ -64,6 +64,9 @@ jobs:
             - name: make riscv-tests-delay
               run: make -j2 riscv-tests-delay
 
+            - name: make guest-tests-delay
+              run: make -j2 guest-tests-delay
+
             - name: make bench
               run: make bench COREMARK_ITERATIONS=1 COREMARK_CYCLES=20000000
 
@@ -84,6 +87,7 @@ jobs:
                       results/**/*.txt
                       obj_dir_regression/*.log
                       obj_dir_regression/unit/*.log
+                      obj_dir_regression/delay/*.log
                   if-no-files-found: ignore
 
             - name: make synth
