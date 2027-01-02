@@ -181,6 +181,22 @@ def check_trace(case, log, params):
         assert redirects("PRED", "backward")[0] < redirects("CTRL", "backward")[0]
     elif case == 52:
         assert dispatch[pc["caller"]][2] == params["ORIGIN"]
+    elif case == 57:
+        # Interrupt and mret BACKEND redirects must record non-zero PCs (#81).
+        backends = [e for e in events if e[2:4] == ["R", "BACKEND"]]
+        intr = [e for e in backends if e[6] == pc["handler"]]
+        mrets = [e for e in backends if e[6] != pc["handler"]]
+        assert len(intr) >= 3 and len(mrets) >= 3
+        assert all(e[4] != "0000000000000000" and e[5] == "00000000" for e in intr), intr[:3]
+        assert all(int(e[4], 16) > int(pc["handler"], 16) and e[5] == "30200073" for e in mrets), mrets[:3]
+    elif case == 59:
+        # Only the initial setup sd should write to 0x80004000 (not illegal STORE/AMO).
+        assert log.count("BUS 1 0000000080004000") == 1
+        # Konata BACKEND redirects must record the faulting PC and bits (#81).
+        for label, bits in [("fault_store", "0064f023"), ("fault_load", "0004f383"),
+                            ("fault_amo", "006483af"), ("fault_op32", "026293bb")]:
+            matched = [e for e in events if e[2:6] == ["R", "BACKEND", pc[label], bits]]
+            assert len(matched) == 1, (label, matched)
 
 
 def negative_tests():
@@ -215,7 +231,7 @@ if __name__ == "__main__":
     print("PASS 50 default ISA filters")
     for case in [1, 2, 3, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20,
                  21, 22, 23, 26, 27, 29, 30, 34, 35, 37, 39, 40, 44, 45, 51, 52, 53, 54, 55,
-                 56, 57, 58]:
+                 56, 57, 58, 59, 60]:
         variants = [{}]
         if case == 8:
             variants = [dict(OFFSET=n) for n in (0, 2, 4, 6)]

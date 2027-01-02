@@ -326,10 +326,10 @@ module core (
     // dispatch: 命令種別に応じて該当キューに格納
     let ids_is_csr    : logic = ids_ctrl.is_csr || ids_expt.valid;
     let ids_is_alu    : logic = !inst_is_memop(ids_ctrl) && !ids_ctrl.is_muldiv && !ids_is_csr;
-    let ids_is_load   : logic = ids_ctrl.is_load;
-    let ids_is_store  : logic = inst_is_store(ids_ctrl);
-    let ids_is_muldiv : logic = ids_ctrl.is_muldiv;
-    let ids_is_fence_i: logic = ids_inst_bits[6:0] == OP_MISC_MEM && ids_inst_bits[14:12] == 3'b001;
+    let ids_is_load   : logic = ids_ctrl.is_load && !ids_is_csr;
+    let ids_is_store  : logic = inst_is_store(ids_ctrl) && !ids_is_csr;
+    let ids_is_muldiv : logic = ids_ctrl.is_muldiv && !ids_is_csr;
+    let ids_is_fence_i: logic = ids_inst_bits[6:0] == OP_MISC_MEM && ids_inst_bits[14:12] == 3'b001 && !ids_is_csr;
 
     var dispatch_data: RenamedInstruction;
 
@@ -754,14 +754,14 @@ module core (
     // Select: issue_queueのissue_validはソースレジスタがreadyなentryを示す
     // 取り消されるLoadをMEMUに投入しない。
     let load_candidate : logic = load_issue_valid && !load_has_older_store && !mispredict_squash && !csr_redirect;
-    let store_candidate: logic = store_issue_valid && storeu_at_head;
+    let store_candidate: logic = store_issue_valid && storeu_at_head && !mispredict_squash && !csr_redirect;
 
     always_comb {
         // Storeはprecise state維持のためROB先頭のみ
         store_issue_fire = !memu_active && store_candidate;
         load_issue_fire  = !memu_active && !store_issue_fire && load_candidate;
         // MDUがidleなら実行開始・継続
-        mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_active;
+        mdu_issue_fire = mdu_issue_valid && mdu_ready && !mdu_active && !mispredict_squash && !csr_redirect;
         // CSRはROB先頭かつoperand readyなら実行
         csr_issue_fire = !csru_active && csr_issue_valid && csru_at_head;
         // ALUは(fence_iでないまたはROB先頭)かつoperand readyなら実行開始・継続
@@ -991,8 +991,8 @@ module core (
                     $display(
                         "K\t%0d\tR\tBACKEND\t%h\t%h\t%h",
                         trace_cycle,
-                        csr_issue_data.addr,
-                        csr_issue_data.bits,
+                        if csru_active ? csru_active_entry.addr : csru_intr_pc,
+                        if csru_active ? csru_active_entry.bits : 0 as Inst,
                         recovery_redirect_pc,
                     );
                 } else if mispredict_redirect {

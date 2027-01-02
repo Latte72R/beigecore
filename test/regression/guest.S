@@ -692,6 +692,185 @@ m_done58:
     li t0, 2
     blt s4, t0, fail
     check s8, 465
+#elif CASE == 59
+    # Illegal LOAD / STORE / AMO / OP-32 encodings must trap cleanly without dual-dispatch (#79, #81).
+    la t0, handler59
+    csrw mtvec, t0
+    li s4, 0
+    li s5, 0x1122334455667788
+    sd s5, 0(s1)
+    li t0, 12345
+    li t1, 0xdeadbeef
+    li t2, 0x55aa
+
+    # 1. Illegal STORE (OP_STORE, funct3=3'b111, rs1=s1, rs2=t1, imm=0): must not write RAM.
+fault_store:
+    .word 0x0064f023
+    ld t3, 0(s1)
+    bne t3, s5, fail
+
+    # 2. Illegal LOAD (OP_LOAD, funct3=3'b111, rd=t2, rs1=s1, imm=0) behind a slow div.
+    li t4, 81
+    li t5, 9
+    div t3, t4, t5
+fault_load:
+    .word 0x0004f383
+    check t2, 0x55aa
+
+    # 3. Illegal AMO (OP_AMO, funct3=3'b000, rd=t2, rs1=s1, rs2=t1): must not touch RAM or rd.
+fault_amo:
+    .word 0x006483af
+    ld t3, 0(s1)
+    bne t3, s5, fail
+    check t2, 0x55aa
+
+    # 4. Illegal OP-32 M-ext (OP_OP_32, funct7=7'b0000001, funct3=3'b001, rd=t2, rs1=t0, rs2=t1) behind slow div.
+    div t3, t4, t5
+fault_op32:
+    .word 0x026293bb
+    check t2, 0x55aa
+
+    check s4, 4
+    j pass
+.balign 4
+handler59:
+    csrr s6, mcause
+    li s7, 2
+    bne s6, s7, fail
+    addi s4, s4, 1
+    csrr s6, mepc
+    addi s6, s6, 4
+    csrw mepc, s6
+    mret
+#elif CASE == 60
+    # Wrong-path DIV issued on the mispredict_squash cycle must be suppressed (#80).
+    li t4, 1
+    li t5, 7
+
+    # Variant A: branch operand ready immediately, wrong-path DIV directly after branch.
+    beq t4, t4, target60a
+    div t3, zero, t4
+    nop
+target60a:
+    li a0, 1
+    li a1, 1
+    li a2, 1
+    li a3, 1
+    li a4, 1
+    li a5, 1
+    li a6, 1
+    li a7, 1
+    li s4, 1
+    li s5, 1
+    li s6, 1
+    li s7, 1
+    li s8, 1
+    li s9, 1
+    li s10, 1
+    li s11, 1
+    .rept 80
+    nop
+    .endr
+    and t0, a0, a1
+    and t0, t0, a2
+    and t0, t0, a3
+    and t0, t0, a4
+    and t0, t0, a5
+    and t0, t0, a6
+    and t0, t0, a7
+    and t0, t0, s4
+    and t0, t0, s5
+    and t0, t0, s6
+    and t0, t0, s7
+    and t0, t0, s8
+    and t0, t0, s9
+    and t0, t0, s10
+    and t0, t0, s11
+    check t0, 1
+
+    # Variant B: 1-cycle ALU dependency before branch, wrong-path DIV right behind branch.
+    addi t1, t4, 0
+    beq t1, t4, target60b
+    div t3, zero, t4
+    nop
+target60b:
+    li a0, 1
+    li a1, 1
+    li a2, 1
+    li a3, 1
+    li a4, 1
+    li a5, 1
+    li a6, 1
+    li a7, 1
+    li s4, 1
+    li s5, 1
+    li s6, 1
+    li s7, 1
+    li s8, 1
+    li s9, 1
+    li s10, 1
+    li s11, 1
+    .rept 80
+    nop
+    .endr
+    and t0, a0, a1
+    and t0, t0, a2
+    and t0, t0, a3
+    and t0, t0, a4
+    and t0, t0, a5
+    and t0, t0, a6
+    and t0, t0, a7
+    and t0, t0, s4
+    and t0, t0, s5
+    and t0, t0, s6
+    and t0, t0, s7
+    and t0, t0, s8
+    and t0, t0, s9
+    and t0, t0, s10
+    and t0, t0, s11
+    check t0, 1
+
+    # Variant C: 1 nop between branch and wrong-path DIV.
+    addi t1, t5, 0
+    beq t1, t5, target60c
+    nop
+    div t3, zero, t4
+target60c:
+    li a0, 1
+    li a1, 1
+    li a2, 1
+    li a3, 1
+    li a4, 1
+    li a5, 1
+    li a6, 1
+    li a7, 1
+    li s4, 1
+    li s5, 1
+    li s6, 1
+    li s7, 1
+    li s8, 1
+    li s9, 1
+    li s10, 1
+    li s11, 1
+    .rept 80
+    nop
+    .endr
+    and t0, a0, a1
+    and t0, t0, a2
+    and t0, t0, a3
+    and t0, t0, a4
+    and t0, t0, a5
+    and t0, t0, a6
+    and t0, t0, a7
+    and t0, t0, s4
+    and t0, t0, s5
+    and t0, t0, s6
+    and t0, t0, s7
+    and t0, t0, s8
+    and t0, t0, s9
+    and t0, t0, s10
+    and t0, t0, s11
+    check t0, 1
 #else
 #error Unknown regression
 #endif
