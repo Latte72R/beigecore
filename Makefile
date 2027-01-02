@@ -88,7 +88,7 @@ DTC ?= dtc
 BEIGECORE_DTB := $(OBJ_DIR)/beigecore.dtb
 
 OPENSBI_DIR := $(VERTOS_DIR)/third_party/opensbi
-OPENSBI_TOOLCHAIN := LLVM=-22 \
+OPENSBI_TOOLCHAIN := LLVM=1 \
 	CC=$(abspath $(VERTOS_DIR)/tools/opensbi-clang)
 
 OPENSBI_OS_BUILD := $(abspath $(OBJ_DIR)/opensbi-os)
