@@ -9,7 +9,6 @@ module memunit (
     addr  : input   Addr                , // アクセスするアドレス
     rs2   : input   UIntX               , // ストア命令で書き込むデータ
     rdata : output  UIntX               , // ロード命令の結果 (stall = 0のときに有効)
-    stall : output  logic               , // メモリアクセス命令が完了していない
     membus: modport core_data_if::master, // メモリとのinterface
     done  : output  logic               ,
 ) {
@@ -86,14 +85,6 @@ module memunit (
             rdata = D;
         }
 
-        // stall判定
-        stall = valid
-            & case state {
-                State::Init     : inst_is_memop(ctrl),
-                State::WaitReady: 1,
-                State::WaitValid: !membus.rvalid,
-                default         : 0,
-            };
         done = state == State::WaitValid && membus.rvalid;
     }
     always_ff {
