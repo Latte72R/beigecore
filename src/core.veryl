@@ -47,7 +47,6 @@ module core (
     var mispredict_redirect    : logic;
 
     var pred_redirect_valid: logic;
-    var pred_fetch_request : logic;
     var ids_imm            : UIntX;
     var ids_pred_target    : Addr ;
 
@@ -56,11 +55,7 @@ module core (
 
     always_comb {
         i_membus.is_redirect = frontend_redirect;
-        // 予測fetch要求はEX段の訂正redirectから組合せ的に独立させる
-        // 両者が同時ならこの要求は捨てて次サイクルに訂正先を要求する
-        i_membus.pred_fetch_request = pred_fetch_request;
-        i_membus.redirect_fetch_pc  = ids_pred_target;
-        i_membus.next_pc            = switch {
+        i_membus.next_pc     = switch {
             recovery_redirect_valid: recovery_redirect_pc,
             fencei_redirect        : alu_next_pc,
             default                : ids_pred_target,
@@ -95,7 +90,6 @@ module core (
 
     always_comb {
         pred_redirect_valid = !recovery_redirect_valid && dispatch_fire && ids_pred_taken;
-        pred_fetch_request  = dispatch_fire && ids_pred_taken;
         ids_pred_target     = if ids_is_jalr ? btb_target : ids_pc + ids_imm;
     }
 

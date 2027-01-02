@@ -211,8 +211,8 @@ def main():
             redirect_kind = fields[0]
             prediction_request = None
             prediction_addr = None
-            if redirect_kind == "PRED":
-                # A predicted target can be requested in the same cycle as
+            if redirect_kind in ("PRED", "BACKEND"):
+                # A redirect target can be requested in the same cycle as
                 # the redirect.  Q is processed before R, so move that
                 # request into the new epoch instead of flushing it with the
                 # old frontend state.
