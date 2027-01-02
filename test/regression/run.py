@@ -200,9 +200,10 @@ def negative_tests():
         assert subprocess.run(cmd + ["-x", "missing"], capture_output=True).returncode == 0
         assert subprocess.run(cmd + ["-x", "missing", "-x", "ok"], capture_output=True).returncode == 1
         assert subprocess.run(cmd, capture_output=True).returncode == 1
-        assert subprocess.run(cmd + ["--exact", "ok"], capture_output=True).returncode == 0
-        assert subprocess.run(cmd + ["--exact", "o"], capture_output=True).returncode == 1
-        assert subprocess.run(cmd + ["--exact", "ok", "nonexistent"], capture_output=True).returncode == 1
+        exact_cmd = [sys.executable, "test/test.py", "--exact", "-o", root / "results", "/bin/true", root]
+        assert subprocess.run(exact_cmd + ["ok"], capture_output=True).returncode == 0
+        assert subprocess.run(exact_cmd + ["o"], capture_output=True).returncode == 1
+        assert subprocess.run(exact_cmd + ["ok", "nonexistent"], capture_output=True).returncode == 1
     print("PASS 10 empty suite, exclusions, exact match and missing hex")
 
 
