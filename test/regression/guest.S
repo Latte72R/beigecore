@@ -527,6 +527,171 @@ handler:
     csrr t0, mepc
     la t1, user
     bne t0, t1, fail
+#elif CASE == 56
+    # Upper-word (addr[2]=1) AMO.W sign extension and lower-word preservation.
+    li t0, 0x8000000012345678
+    sd t0, 0(s1)
+    addi t0, s1, 4
+    li t1, 1
+    amoadd.w a0, t1, (t0)
+    check a0, 0xffffffff80000000
+    li t1, 0x7fffffff
+    amomin.w a1, t1, (t0)
+    check a1, 0xffffffff80000001
+    amomax.w a2, t1, (t0)
+    check a2, 0xffffffff80000001
+    li t1, 0x80000000
+    amomaxu.w a3, t1, (t0)
+    check a3, 0x000000007fffffff
+    ld t2, 0(s1)
+    check t2, 0x8000000012345678
+#elif CASE == 57
+    # Repeated MTIP interrupts with mret return across branches, JALR, RVC, mul/div and AMO.
+    sd zero, 0(s1)
+    li s4, 0
+    li s5, 0x02004000
+    li s6, 0x0200bff8
+    li s7, 24
+    li s8, 0
+    la t0, handler
+    csrw mtvec, t0
+    ld t0, 0(s6)
+    addi t0, t0, 40
+    sd t0, 0(s5)
+    li t0, 1 << 7
+    csrw mie, t0
+    csrsi mstatus, 8
+    li a0, 1
+    la s9, rvc_step
+loop57:
+    andi t0, a0, 1
+    beqz t0, even57
+    li t1, 7
+    mul t2, a0, t1
+    div t2, t2, t1
+    bne t2, a0, fail
+    j step57
+even57:
+    li t1, 11
+    mul t2, a0, t1
+    div t2, t2, t1
+    bne t2, a0, fail
+step57:
+    jalr ra, 0(s9)
+    li t3, 1
+    amoadd.d t4, t3, (s1)
+    addi t5, a0, -1
+    bne t4, t5, fail
+    addi a0, a0, 1
+    ble a0, s7, loop57
+    csrci mstatus, 8
+    li t0, 3
+    blt s4, t0, fail
+    check s8, 300
+    ld t0, 0(s1)
+    check t0, 24
+    j pass
+.option rvc
+rvc_step:
+    c.add s8, a0
+    c.nop
+    c.nop
+    c.jr ra
+.balign 4
+.option norvc
+handler:
+    csrr s10, mcause
+    li s11, (1 << 63) | 7
+    bne s10, s11, fail
+    addi s4, s4, 1
+    ld s10, 0(s6)
+    andi s11, s4, 3
+    slli s11, s11, 4
+    addi s10, s10, 45
+    add s10, s10, s11
+    sd s10, 0(s5)
+    mret
+#elif CASE == 58
+    # MTIP -> M-mode sets mip.STIP -> S-mode cause 5 -> ecall -> M-mode re-arms -> resume.
+    li s4, 0
+    li s5, 0x02004000
+    li s6, 0x0200bff8
+    li s8, 0
+    la t0, m_handler58
+    csrw mtvec, t0
+    la t0, s_handler58
+    csrw stvec, t0
+    li t0, 1 << 5
+    csrw mideleg, t0
+    csrw sie, t0
+    csrw medeleg, zero
+    li t0, 1 << 7
+    csrw mie, t0
+    ld t0, 0(s6)
+    addi t0, t0, 300
+    sd t0, 0(s5)
+    la t0, s_entry58
+    csrw mepc, t0
+    # MPP=S (1<<11), MPIE=1 (1<<7), SIE=1 (1<<1)
+    li t0, 0x882
+    csrw mstatus, t0
+    mret
+s_entry58:
+    li a0, 1
+    li a1, 30
+    li a7, 0
+s_loop58:
+    li t0, 13
+    mul t1, a0, t0
+    div t1, t1, t0
+    bne t1, a0, fail
+    add s8, s8, a0
+    addi a0, a0, 1
+    ble a0, a1, s_loop58
+    li a7, 1
+    ecall
+    j fail
+.balign 4
+s_handler58:
+    csrr s7, scause
+    li s9, (1 << 63) | 5
+    bne s7, s9, fail
+    addi s4, s4, 1
+    mv s9, a7
+    li a7, 0
+    ecall
+    mv a7, s9
+    sret
+.balign 4
+m_handler58:
+    csrr s10, mcause
+    li s11, (1 << 63) | 7
+    beq s10, s11, m_mtip58
+    li s11, 9
+    bne s10, s11, fail
+    bnez a7, m_done58
+    # Acknowledge STIP from S-mode and re-arm mtimecmp.
+    li s10, 1 << 5
+    csrc mip, s10
+    ld s10, 0(s6)
+    addi s10, s10, 350
+    sd s10, 0(s5)
+    li s10, 1 << 7
+    csrs mie, s10
+    csrr s10, mepc
+    addi s10, s10, 4
+    csrw mepc, s10
+    mret
+m_mtip58:
+    li s10, 1 << 7
+    csrc mie, s10
+    li s10, 1 << 5
+    csrs mip, s10
+    mret
+m_done58:
+    li t0, 2
+    blt s4, t0, fail
+    check s8, 465
 #else
 #error Unknown regression
 #endif
