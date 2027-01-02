@@ -595,9 +595,10 @@ step57:
 rvc_step:
     c.add s8, a0
     c.nop
+    c.nop
     c.jr ra
-.option norvc
 .balign 4
+.option norvc
 handler:
     csrr s10, mcause
     li s11, (1 << 63) | 7
