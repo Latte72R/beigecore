@@ -103,11 +103,13 @@ module membus_arbiter (
     }
 
     always_comb {
-        i_membus.ready  = !i_pending;
+        let resp_valid: logic = state == State::WaitValid && out_membus.rvalid;
+
+        i_membus.ready  = !i_pending || (resp_valid && owner == Owner::I);
         i_membus.rvalid = 0;
         i_membus.rdata  = 0;
 
-        d_membus.ready  = !d_pending;
+        d_membus.ready  = !d_pending || (resp_valid && owner == Owner::D);
         d_membus.rvalid = 0;
         d_membus.rdata  = 0;
 

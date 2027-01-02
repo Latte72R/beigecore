@@ -263,10 +263,13 @@ consumer:
 #elif CASE == 23
     .balign 8
     li a0, 0x10000
+    nop
 product:
     mul t0, a0, a0
 load:
     ld t1, 0(s1)
+    nop
+    nop
     nop
 alu:
     addi t2, a0, 1

@@ -454,6 +454,7 @@ module unit;
         // Scenario 4: I (Read 0x20) 処理中に、遅れて D (Read 0x10) が到着
         begin
             bit i_sent = 0, d_sent = 0, i_done = 0, d_done = 0;
+            bit checked_d_blocked = 0;
             logic [63:0] got_i = 0, got_d = 0;
             arb_i.valid = 1; arb_i.addr = 'h20; arb_i.wen = 0;
             for (int cyc = 0; cyc < 50 && !(i_done && d_done); cyc++) begin
@@ -467,7 +468,14 @@ module unit;
                 #1;
                 if (arb_i.valid && arb_i.ready) i_sent = 1;
                 if (arb_d.valid && arb_d.ready) d_sent = 1;
-                if (arb_i.rvalid) begin i_done = 1; got_i = arb_i.rdata; end
+                if (arb_i.rvalid) begin
+                    if (d_sent && !d_done) begin
+                        assert (arb_i.ready) else $fatal(1, "FAIL arbiter S4: I ready should be 1 on I rvalid");
+                        assert (!arb_d.ready) else $fatal(1, "FAIL arbiter S4: D ready must stay 0 on I rvalid while D pending");
+                        checked_d_blocked = 1;
+                    end
+                    i_done = 1; got_i = arb_i.rdata;
+                end
                 if (arb_d.rvalid) begin d_done = 1; got_d = arb_d.rdata; end
                 if (arb_out.valid && arb_out.ready) begin
                     logic [3:0] idx = arb_out.addr[6:3];
@@ -480,9 +488,131 @@ module unit;
                 if (i_sent) arb_i.valid = 0;
                 if (d_sent) arb_d.valid = 0;
             end
-            assert (i_done && d_done && got_i == 64'hcafe_babe_dead_beef && got_d == 64'h1122_3344_5566_aabb)
-                else $fatal(1, "FAIL arbiter S4: i_done=%0d d_done=%0d got_i=%h got_d=%h",
-                            i_done, d_done, got_i, got_d);
+            assert (i_done && d_done && checked_d_blocked && got_i == 64'hcafe_babe_dead_beef && got_d == 64'h1122_3344_5566_aabb)
+                else $fatal(1, "FAIL arbiter S4: i_done=%0d d_done=%0d checked=%0d got_i=%h got_d=%h",
+                            i_done, d_done, checked_d_blocked, got_i, got_d);
+        end
+
+        // Scenario 5: I 応答と同一サイクルに次の I 要求を受け付ける（0x10 -> 0x20）
+        begin
+            bit i1_sent = 0, i2_sent = 0, i1_done = 0, i2_done = 0;
+            bit same_cyc_accept = 0;
+            logic [63:0] got_i1 = 0, got_i2 = 0;
+            arb_i.valid = 1; arb_i.addr = 'h10; arb_i.wen = 0;
+            for (int cyc = 0; cyc < 50 && !(i1_done && i2_done); cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!arb_d.rvalid) else $fatal(1, "FAIL arbiter S5: unexpected D rvalid");
+                if (i1_sent && !i1_done && !arb_i.rvalid) begin
+                    assert (!arb_i.ready) else $fatal(1, "FAIL arbiter S5: I ready rose before rvalid");
+                end
+                if (!i1_sent && arb_i.valid && arb_i.ready) begin
+                    i1_sent = 1;
+                end else if (i1_sent && !i2_sent && arb_i.valid && arb_i.ready) begin
+                    assert (arb_i.rvalid) else $fatal(1, "FAIL arbiter S5: I2 accepted without rvalid");
+                    i2_sent = 1;
+                    same_cyc_accept = 1;
+                end
+                if (arb_i.rvalid) begin
+                    if (!i1_done) begin
+                        assert (arb_i.ready) else $fatal(1, "FAIL arbiter S5: I ready should be 1 on I rvalid");
+                        i1_done = 1; got_i1 = arb_i.rdata;
+                    end else begin
+                        i2_done = 1; got_i2 = arb_i.rdata;
+                    end
+                end
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    resp_data = mem[idx];
+                    out_busy = 1; resp_cnt = 2; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (i1_sent && !i2_sent) begin
+                    // 1つ目の受理直後から2つ目の要求を出し続け、rvalid のサイクルでの同時受理を検証
+                    arb_i.valid = 1; arb_i.addr = 'h20; arb_i.wen = 0;
+                end else if (i2_sent) begin
+                    arb_i.valid = 0;
+                end
+            end
+            assert (i1_done && i2_done && same_cyc_accept &&
+                    got_i1 == 64'h1122_3344_5566_aabb && got_i2 == 64'hcafe_babe_dead_beef)
+                else $fatal(1, "FAIL arbiter S5: i1_done=%0d i2_done=%0d same=%0d got_i1=%h got_i2=%h",
+                            i1_done, i2_done, same_cyc_accept, got_i1, got_i2);
+        end
+
+        // Scenario 6: I/D 同時要求時、D 応答のサイクルに I ready は 0 のまま維持しつつ、D の次要求を同時受理する
+        begin
+            bit i_sent = 0, d1_sent = 0, d2_sent = 0;
+            bit i_done = 0, d1_done = 0, d2_done = 0;
+            bit checked_i_blocked = 0, d_same_cyc_accept = 0;
+            logic [63:0] got_i = 0, got_d1 = 0;
+            arb_i.valid = 1; arb_i.addr = 'h10; arb_i.wen = 0;
+            arb_d.valid = 1; arb_d.addr = 'h20; arb_d.wen = 0;
+            for (int cyc = 0; cyc < 60 && !(i_done && d1_done && d2_done); cyc++) begin
+                arb_out.rvalid = out_busy && (resp_cnt == 0);
+                arb_out.rdata  = arb_out.rvalid ? resp_data : 64'd0;
+                arb_out.ready  = !out_busy && (ready_wait == 0);
+                #1;
+                assert (!(arb_i.rvalid && arb_d.rvalid))
+                    else $fatal(1, "FAIL arbiter S6: both I and D rvalid at same cycle");
+                if (d1_sent && !d1_done && !arb_d.rvalid) begin
+                    assert (!arb_d.ready && !arb_i.ready)
+                        else $fatal(1, "FAIL arbiter S6: ready rose prematurely");
+                end
+                if (!i_sent && arb_i.valid && arb_i.ready) i_sent = 1;
+                if (!d1_sent && arb_d.valid && arb_d.ready) begin
+                    d1_sent = 1;
+                end else if (d1_sent && !d2_sent && arb_d.valid && arb_d.ready) begin
+                    assert (arb_d.rvalid) else $fatal(1, "FAIL arbiter S6: D2 accepted without D rvalid");
+                    d2_sent = 1;
+                    d_same_cyc_accept = 1;
+                end
+                if (arb_d.rvalid) begin
+                    if (!d1_done) begin
+                        assert (arb_d.ready) else $fatal(1, "FAIL arbiter S6: D ready should be 1 on D rvalid");
+                        assert (!arb_i.ready) else $fatal(1, "FAIL arbiter S6: I ready must stay 0 on D rvalid while I pending");
+                        checked_i_blocked = 1;
+                        d1_done = 1; got_d1 = arb_d.rdata;
+                    end else begin
+                        d2_done = 1;
+                    end
+                end
+                if (arb_i.rvalid) begin
+                    assert (d1_done && d2_done) else $fatal(1, "FAIL arbiter S6: I served before pending D");
+                    i_done = 1; got_i = arb_i.rdata;
+                end
+                if (arb_out.valid && arb_out.ready) begin
+                    logic [3:0] idx = arb_out.addr[6:3];
+                    if (arb_out.wen) begin
+                        for (int b = 0; b < 8; b++)
+                            if (arb_out.wmask[b]) mem[idx][b*8 +: 8] = arb_out.wdata[b*8 +: 8];
+                        resp_data = 64'd0;
+                    end else begin
+                        resp_data = mem[idx];
+                    end
+                    out_busy = 1; resp_cnt = 2; ready_wait = 1;
+                end else if (out_busy) begin
+                    if (resp_cnt == 0) out_busy = 0; else resp_cnt--;
+                end else if (arb_out.valid && ready_wait > 0) ready_wait--;
+                tick();
+                if (i_sent) arb_i.valid = 0;
+                if (d1_sent && !d2_sent) begin
+                    arb_d.valid = 1; arb_d.addr = 'h30; arb_d.wen = 1;
+                    arb_d.wdata = 64'h0123_4567_89ab_cdef; arb_d.wmask = 8'hff;
+                end else if (d2_sent) begin
+                    arb_d.valid = 0;
+                end
+            end
+            assert (i_done && d1_done && d2_done && checked_i_blocked && d_same_cyc_accept &&
+                    got_d1 == 64'hcafe_babe_dead_beef &&
+                    got_i == 64'h1122_3344_5566_aabb &&
+                    mem[6] == 64'h0123_4567_89ab_cdef)
+                else $fatal(1, "FAIL arbiter S6: i_done=%0d d1=%0d d2=%0d blk=%0d same=%0d got_i=%h mem[6]=%h",
+                            i_done, d1_done, d2_done, checked_i_blocked, d_same_cyc_accept, got_i, mem[6]);
         end
     endtask
 
