@@ -69,8 +69,6 @@ package corectrl {
         prs2       : PhysReg      ,
         pdst       : PhysReg      ,
         rob_idx    : RobIndex     ,
-        uses_rs1   : logic        ,
-        uses_rs2   : logic        ,
     }
 
     struct RobEntry {

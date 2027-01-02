@@ -19,11 +19,9 @@ module alu (
         }
     }
 
-    let add: UIntX = op1 + op2;
-    let sub: UIntX = op1 - op2;
-
-    let add32: UInt32 = op1[31:0] + op2[31:0];
-    let sub32: UInt32 = op1[31:0] - op2[31:0];
+    let add : UIntX           = op1 + op2;
+    let diff: logic<XLEN + 1> = {1'b0, op1} - {1'b0, op2};
+    let sub : UIntX           = diff[XLEN - 1:0];
 
     let sll     : UIntX           = op1 << op2[5:0];
     let sr_input: logic<XLEN + 1> = {ctrl.funct7[5] & op1[msb], op1};
@@ -35,16 +33,17 @@ module alu (
     let sr32_ext  : logic <33> = $signed(sr32_input) >>> op2[4:0];
     let sr32      : UInt32     = sr32_ext[31:0];
 
-    let slt : UIntX = {1'b0 repeat XLEN - 1, $signed(op1) <: $signed(op2)};
-    let sltu: UIntX = {1'b0 repeat XLEN - 1, op1 <: op2};
+    let slt_bit: logic = if op1[msb] != op2[msb] ? op1[msb] : diff[XLEN];
+    let slt    : UIntX = {1'b0 repeat XLEN - 1, slt_bit};
+    let sltu   : UIntX = {1'b0 repeat XLEN - 1, diff[XLEN]};
 
     always_comb {
         if ctrl.is_aluop {
             case ctrl.funct3 {
                 3'b000 : result = if ctrl.itype == InstType::I | ctrl.funct7 == 0 ?
-                    sel_w(ctrl.is_op32, add32, add)
+                    sel_w(ctrl.is_op32, add[31:0], add)
                 :
-                    sel_w(ctrl.is_op32, sub32, sub)
+                    sel_w(ctrl.is_op32, sub[31:0], sub)
                 ;
                 3'b001 : result = sel_w(ctrl.is_op32, sll32, sll);
                 3'b010 : result = slt;

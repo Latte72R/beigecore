@@ -244,8 +244,6 @@ module core (
 
     var memu_active      : logic             ;
     var memu_active_entry: RenamedInstruction;
-    var memu_active_addr : Addr              ;
-    var memu_active_rs2  : UIntX             ;
 
     var memu_input_ctrl   : InstCtrl;
     var memu_input_addr   : Addr    ;
@@ -374,17 +372,15 @@ module core (
             prs2         : rmt_read2_data  ,
             pdst         : rename_pdst     ,
             rob_idx      : rob_allocate_idx,
-            uses_rs1     : ids_uses_rs1    ,
-            uses_rs2     : ids_uses_rs2    ,
         };
 
         // issue_queue に今回入れる命令の readyを生成
-        dispatch_rs1_ready = !dispatch_data.uses_rs1 || !busy_table[dispatch_data.prs1]
+        dispatch_rs1_ready = !ids_uses_rs1 || !busy_table[dispatch_data.prs1]
             || (alu_write_valid && alu_write_addr == dispatch_data.prs1)
             || (loadu_write_valid && loadu_write_addr == dispatch_data.prs1)
             || (mdu_write_valid && mdu_write_addr == dispatch_data.prs1)
             || (csru_write_valid && csru_write_addr == dispatch_data.prs1);
-        dispatch_rs2_ready = !dispatch_data.uses_rs2 || !busy_table[dispatch_data.prs2]
+        dispatch_rs2_ready = !ids_uses_rs2 || !busy_table[dispatch_data.prs2]
             || (alu_write_valid && alu_write_addr == dispatch_data.prs2)
             || (loadu_write_valid && loadu_write_addr == dispatch_data.prs2)
             || (mdu_write_valid && mdu_write_addr == dispatch_data.prs2)
@@ -457,18 +453,15 @@ module core (
     var alu_op2: UIntX;
 
     always_comb {
-        let rs1_areg: ArchReg = alu_issue_data.bits[19:15];
-        let rs2_areg: ArchReg = alu_issue_data.bits[24:20];
-
         case alu_issue_data.ctrl.itype {
             InstType::R, InstType::B: {
                 // R-type (add, sub, and, ...) / B-type (branch)
-                alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
-                alu_op2 = if rs2_areg == 0 ? 0 : alu_read2_data;
+                alu_op1 = alu_read1_data;
+                alu_op2 = alu_read2_data;
             }
-            InstType::I, InstType::S: {
+            InstType::I: {
                 // I-type (addi, load, store, JALR, CSR) / S-type
-                alu_op1 = if rs1_areg == 0 ? 0 : alu_read1_data;
+                alu_op1 = alu_read1_data;
                 alu_op2 = alu_issue_data.imm;
             }
             InstType::U, InstType::J: {
@@ -584,11 +577,6 @@ module core (
 
     always_comb {
         switch {
-            memu_active: {
-                memu_input_ctrl = memu_active_entry.ctrl;
-                memu_input_addr = memu_active_addr;
-                memu_input_rs2  = memu_active_rs2;
-            }
             load_issue_fire: {
                 memu_input_ctrl = load_issue_data.ctrl;
                 memu_input_addr = load_addr;
@@ -632,7 +620,6 @@ module core (
         addr  : memu_input_addr                                   ,
         rs2   : memu_input_rs2                                    ,
         rdata : memu_result                                       ,
-        stall : _                                                 ,
         done  : memu_response_done                                ,
         membus: d_membus                                          ,
     );
@@ -643,14 +630,10 @@ module core (
         if_reset {
             memu_active       = 0;
             memu_active_entry = '0;
-            memu_active_addr  = 0;
-            memu_active_rs2   = 0;
             memu_killed       = 0;
         } else if csr_redirect {
             memu_active       = 0;
             memu_active_entry = '0;
-            memu_active_addr  = 0;
-            memu_active_rs2   = 0;
             memu_killed       = 0;
         } else if memu_response_done || retry_load {
             // 再試行するLoadはバス要求を出さずIQに残す
@@ -660,15 +643,11 @@ module core (
             // Loadはアドレス判定が終わるまでIQにも残る
             memu_active       = 1;
             memu_active_entry = load_issue_data;
-            memu_active_addr  = load_addr;
-            memu_active_rs2   = 0;
             memu_killed       = 0;
         } else if store_issue_fire {
             // Issue Queueから取り出した命令をMEMU内で保持する
             memu_active       = 1;
             memu_active_entry = store_issue_data;
-            memu_active_addr  = store_addr;
-            memu_active_rs2   = storeu_read2_data;
             memu_killed       = 0;
         } else if mispredict_squash && memu_active && (memu_active_entry.rob_idx - mispredict_squash_head_idx)
             >: (mispredict_squash_idx - mispredict_squash_head_idx) {
@@ -846,16 +825,16 @@ module core (
                     $fatal(1, "Free List cannot accept returned physical register");
                 }
             }
-            rob_rollback_request = mispredict_redirect || csr_exception_redirect;
-            mispredict_squash    = mispredict_redirect;
+            rob_rollback_request       = mispredict_redirect || csr_exception_redirect;
+            mispredict_squash          = mispredict_redirect;
+            mispredict_squash_idx      = alu_issue_data.rob_idx;
+            mispredict_squash_head_idx = rob_head_idx;
+            mispredict_squash_target   = branch_actual_next_pc;
 
             if csr_exception_redirect {
                 rob_rollback_stop_idx = csru_active_entry.rob_idx;
             } else if mispredict_redirect {
-                rob_rollback_stop_idx      = alu_issue_data.rob_idx + 1;
-                mispredict_squash_idx      = alu_issue_data.rob_idx;
-                mispredict_squash_head_idx = rob_head_idx;
-                mispredict_squash_target   = branch_actual_next_pc;
+                rob_rollback_stop_idx = alu_issue_data.rob_idx + 1;
             }
         }
     }
